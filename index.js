@@ -42,7 +42,7 @@ const {
 const { parseCommand, handleCommand, BOT_NAME } = require('./commands');
 
 const PORT = Number(process.env.PORT || 3000);
-const SESSION_DIR = path.join(__dirname, '..', 'session');
+const SESSION_DIR = path.join(__dirname, 'session');
 const MAX_SESSIONS = 1; // Phase 1: one bot session on this server.
 const PAIR_COOLDOWN_MS = 30_000;
 

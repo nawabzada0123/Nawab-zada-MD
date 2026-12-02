@@ -1,0 +1,89 @@
+/* NAWAB ZADA MD — pairing site, original design. Navy + Gold (Nawab Zada brand). */
+:root {
+  --bg: #0b1020;
+  --card: #141a2e;
+  --text: #f2f2f2;
+  --muted: rgba(242, 242, 242, .6);
+  --gold: #d4af37;
+  --gold-soft: rgba(212, 175, 55, .15);
+  --green: #25d366;
+  --red: #ff6b6b;
+  --border: rgba(255, 255, 255, .1);
+  --radius: 16px;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  min-height: 100vh;
+  padding: 24px 16px 48px;
+}
+.wrap { max-width: 560px; margin: 0 auto; }
+.hero { text-align: center; margin-bottom: 20px; }
+.logo {
+  width: 64px; height: 64px; margin: 0 auto 10px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%; background: var(--gold); color: #0b1020;
+  font-weight: 800; font-size: 24px;
+}
+h1 { font-size: 30px; letter-spacing: 1px; }
+h1 span { color: var(--gold); }
+.tag { color: var(--muted); margin-top: 6px; }
+.warn {
+  background: rgba(255, 107, 107, .12);
+  border: 1px solid rgba(255, 107, 107, .4);
+  border-radius: var(--radius);
+  padding: 12px 14px; margin-bottom: 16px; font-size: 14px; line-height: 1.5;
+}
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px; margin-bottom: 16px;
+}
+.card h2 { font-size: 18px; margin-bottom: 8px; }
+.muted { color: var(--muted); font-size: 14px; line-height: 1.5; }
+.tiny { font-size: 12px; }
+.row { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+.between { justify-content: space-between; }
+.pill {
+  background: var(--gold-soft); color: var(--gold);
+  border: 1px solid var(--gold);
+  border-radius: 999px; padding: 4px 12px; font-size: 13px;
+}
+.pill.ok { color: var(--green); border-color: var(--green); background: rgba(37, 211, 102, .1); }
+.pill.bad { color: var(--red); border-color: var(--red); background: rgba(255, 107, 107, .1); }
+label { display: block; margin: 12px 0 6px; font-size: 14px; }
+input {
+  width: 100%; padding: 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: rgba(255, 255, 255, .05);
+  color: var(--text); font-size: 16px;
+}
+input:focus { outline: 2px solid var(--gold); }
+.btn {
+  background: var(--gold); color: #0b1020; border: none;
+  border-radius: 10px; padding: 10px 16px;
+  font-weight: 700; cursor: pointer; font-size: 15px;
+}
+.btn:hover { filter: brightness(1.1); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn.big { width: 100%; margin-top: 12px; padding: 13px; }
+.btn.small { padding: 8px 14px; font-size: 14px; white-space: nowrap; }
+.msg { margin-top: 10px; font-size: 14px; min-height: 20px; }
+.msg.err { color: var(--red); }
+.msg.ok { color: var(--green); }
+.codebox {
+  margin-top: 14px; background: rgba(0, 0, 0, .35);
+  border: 1px dashed var(--gold); border-radius: 12px; padding: 14px;
+  text-align: center;
+}
+.hidden { display: none; }
+.code { font-size: 30px; font-weight: 800; letter-spacing: 6px; margin: 8px 0; color: var(--gold); }
+.steps { padding-left: 20px; line-height: 1.7; font-size: 14px; }
+.steps li { margin-bottom: 6px; }
+.features { list-style: none; line-height: 1.9; font-size: 14px; }
+.adv { margin-top: 12px; font-size: 14px; }
+.adv summary { cursor: pointer; color: var(--gold); }
+.foot { text-align: center; color: var(--muted); font-size: 13px; line-height: 1.6; }
+code { background: rgba(255, 255, 255, .1); padding: 1px 6px; border-radius: 6px; }

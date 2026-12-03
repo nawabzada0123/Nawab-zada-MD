@@ -1,21 +1,32 @@
 /**
- * NAWAB ZADA MD — bot backend (Phase 2: multi-user, channel link, voice note, settings).
+ * NAWAB ZADA MD — bot backend (Phase 4: games, group safety, .pair,
+ * daily commands, session backup, auto-reply once per 24h).
  *
  * Stack: Node.js + Express + @whiskeysockets/baileys (WhatsApp Web protocol).
  * The bot is a WhatsApp "linked device" — exactly like WhatsApp Web.
  *
- * Phase 2 adds:
- *   - Multi-user sessions: one socket per paired number, session/<number>/.
- *     MAX_SESSIONS env var (default 10). /status lists every session.
- *   - Channel link: every text reply carries the WhatsApp channel link
- *     (unless that user turned it off in settings).
- *   - Voice note: .menu / .list (and auto-replies) also send the fixed
- *     announcement voice-menu.ogg as a voice note, when enabled.
- *   - Settings: GET/POST /settings — per-user toggles saved in
- *     session/<number>/settings.json (auto-reply, auto-status, auto-emoji,
- *     channel link, voice note, group welcome, anti-delete).
- *   - Auto-reply, auto-status (view + react), auto-emoji (react ❤️).
- *   - Groups: welcome/goodbye, .menu in groups, .tagall (admins only).
+ * Phase 3 adds (on top of Phase 2 multi-user + channel link + voice):
+ *   - Boxed .menu (real uptime + real command count), .list sends the
+ *     channel poster image + caption, then the boxed menu.
+ *   - Group admin commands (.kick/.promote/.demote/.add/.invite/.close/
+ *     .open/.hidetag/.tagadmins/.leave), .tagall kept.
+ *   - Settings as commands (owner only) — same store as the settings
+ *     page, no parallel state: welcome/goodbye texts, auto-read,
+ *     anti-viewonce, mode (public/self).
+ *   - Moderation: .ban/.unban/.banlist, .sudo/.delsudo/.listsudo.
+ *   - Audio effects (.bass/.slow/.fast/...) via bundled ffmpeg-static,
+ *     .toptt/.tomp3; downloaders via DOWNLOADER_API_URL (honest when unset).
+ *   - Every media message carries the channel link in its caption.
+ *
+ * Phase 4 adds:
+ *   - Games (.tictactoe/.quiz — in-memory state, ek game per chat).
+ *   - Group safety (.antilink/.antibadword/.anticall — default OFF,
+ *     delete + warn once per 24h; anti-call rejects incoming calls).
+ *   - Auto-reply limit: ek chat ko 24h me sirf ek greeting.
+ *     Auto-emoji har message par rehta hai (owner order).
+ *   - .pair command (pairing link + steps, in-chat pairing nahi).
+ *   - GET /backup — session files ka JSON download (restore ke liye).
+ *   - Daily commands (.quran/.hadith/.translate/.news — free, no key).
  *
  * Endpoints:
  *   GET  /            — pairing page (same server serves page + API)
@@ -25,6 +36,10 @@
  *   POST /logout      — { number, confirm: true } -> unlinks that session
  *   GET  /settings?number=... — that user's settings
  *   POST /settings    — { number, settings: {...} } -> save settings
+ *   GET  /backup?number=... — session files ka JSON download
+ *          (owner-only trust model, /settings jaisa — koi password
+ *          nahi; backup ko wapas session/<number>/ me rakh kar restore
+ *          karein; Railway Volume hi asal fix hai — UPLOAD.md dekhein)
  *
  * Pairing flow (same idea as AHMAD-MD, our own code):
  *   1. User enters number on the pairing site.
@@ -65,11 +80,11 @@ const {
   downloadMediaMessage,
 } = require('@whiskeysockets/baileys');
 
-const { parseCommand, handleCommand, BOT_NAME, CHANNEL_FOOTER } = require('./commands');
+const { parseCommand, handleCommand, BOT_NAME, VERSION, CHANNEL_FOOTER, isOwner, isBanned, jidDigits, shouldDeleteMessage, askAI } = require('./commands');
 
 const PORT = Number(process.env.PORT || 3000);
 const BASE_SESSION_DIR = path.join(__dirname, 'session');
-const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 10);
+const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 200);
 const PAIR_COOLDOWN_MS = 30_000;
 const VOICE_FILE = path.join(__dirname, 'voice-menu.ogg');
 const AUTO_EMOJI = '❤️'; // auto-emoji + auto-status reaction
@@ -89,15 +104,67 @@ app.use((req, res, next) => {
 // ---------- per-user settings ----------
 
 const DEFAULT_SETTINGS = {
-  channelLink: true,  // channel link under every reply
+  channelLink: true,  // channel link — LOCKED, hamesha ON (kabhi band nahi hota)
   voice: true,        // voice note with .menu/.list + auto-replies
   autoReply: true,    // reply to plain non-command messages
-  autoStatus: false,  // view + react to status broadcasts
-  autoEmoji: false,   // react ❤️ to every incoming message
-  groupWelcome: true, // group welcome / goodbye (Phase 1 behaviour)
+  autoStatus: false,  // Auto Status Seen — status dekhein + react (default NO)
+  statusReply: '',    // Auto Status Reply — status par ye text jawab dein (khaali = koi jawab nahi)
+  autoEmoji: true,    // react ❤️ to every incoming message — ON by default (owner order 2026-12-03: har chat, har message par emoji lazmi)
+  groupWelcome: true, // group welcome (Phase 1 behaviour)
+  groupGoodbye: true, // group goodbye
   antiDelete: true,   // anti-delete for text (Phase 1 behaviour)
+  welcomeText: '',    // custom welcome text, {user} = @name (empty = default)
+  goodbyeText: '',    // custom goodbye text, {user} = @name (empty = default)
+  autoRead: false,    // mark incoming messages read
+  antiViewOnce: false, // resend view-once media
+  antiLink: false,     // group me link wale messages delete karein
+  antiBadword: false,  // group me gandi zubaan wale messages delete karein
+  antiCall: false,     // incoming calls reject karein + notify
+  aiApiKey: '',        // AI Connect — user ki apni AI key (plain settings JSON me save hoti hai)
+  aiApiUrl: '',        // AI Connect — AI API URL (khaali = server env default)
+  aiModel: '',         // AI Connect — AI model (khaali = server env default)
+  aiAutoReply: true,   // AI auto-reply — plain messages ka AI jawab (default ON)
+  mode: 'public',     // public | self (self = only owner commands work)
+  banned: [],         // banned user JIDs (owner-only .ban)
+  sudo: [],           // extra users allowed owner commands
 };
-const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS);
+// channelLink BOOL_KEYS me NAHI hai — use koi API/command band nahi kar sakta.
+const BOOL_KEYS = ['voice', 'autoReply', 'autoStatus', 'autoEmoji', 'groupWelcome', 'groupGoodbye', 'antiDelete', 'autoRead', 'antiViewOnce', 'antiLink', 'antiBadword', 'antiCall', 'aiAutoReply'];
+const STRING_KEYS = ['welcomeText', 'goodbyeText', 'statusReply', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode'];
+const ARRAY_KEYS = ['banned', 'sudo'];
+const SETTING_KEYS = [...BOOL_KEYS, ...STRING_KEYS, ...ARRAY_KEYS];
+
+// Validate + merge an incoming patch onto current settings (used by the
+// /settings API and by the .welcome/.ban/etc. commands — one code path,
+// no parallel state).
+function applySettingsPatch(current, incoming) {
+  const next = { ...current };
+  for (const k of BOOL_KEYS) {
+    if (typeof incoming[k] === 'boolean') next[k] = incoming[k];
+  }
+  for (const k of STRING_KEYS) {
+    if (typeof incoming[k] === 'string') {
+      if (k === 'mode') {
+        if (incoming[k] === 'public' || incoming[k] === 'self') next[k] = incoming[k];
+      } else {
+        next[k] = incoming[k].slice(0, 500);
+      }
+    }
+  }
+  for (const k of ARRAY_KEYS) {
+    if (Array.isArray(incoming[k])) {
+      next[k] = incoming[k]
+        .filter((x) => typeof x === 'string')
+        .map((x) => x.replace(/\s/g, ''))
+        .filter(Boolean)
+        .slice(0, 100);
+    }
+  }
+  // CHANNEL LINK LOCK: channel link hamesha ON rehta hai — koi API ya
+  // command use band nahi kar sakta (owner order, Phase 4).
+  next.channelLink = true;
+  return next;
+}
 
 function settingsPath(number) {
   return path.join(BASE_SESSION_DIR, number, 'settings.json');
@@ -106,9 +173,7 @@ function settingsPath(number) {
 function loadSettings(number) {
   try {
     const saved = JSON.parse(fs.readFileSync(settingsPath(number), 'utf8'));
-    const out = { ...DEFAULT_SETTINGS };
-    for (const k of SETTING_KEYS) if (typeof saved[k] === 'boolean') out[k] = saved[k];
-    return out;
+    return applySettingsPatch({ ...DEFAULT_SETTINGS }, saved);
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
@@ -140,6 +205,118 @@ function withChannelLink(text, settings) {
   if (!settings.channelLink) return text;
   if (text.includes('whatsapp.com/channel/')) return text;
   return text + CHANNEL_FOOTER;
+}
+
+// ---------- rate limits (in-memory, 24h) ----------
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Auto-reply: ek chat ko 24h me sirf ek greeting. Purani entries
+// lazy-prune hoti hain. Auto-emoji par koi limit nahi (owner order).
+function shouldGreet(session, jid, now = Date.now()) {
+  const map = session.greeted || (session.greeted = new Map());
+  for (const [k, t] of map) if (now - t > DAY_MS) map.delete(k);
+  const last = map.get(jid) || 0;
+  if (now - last < DAY_MS) return false;
+  map.set(jid, now);
+  return true;
+}
+
+// Group safety warnings: ek user ko ek chat me ek warning per 24h.
+function warnOnce(session, key, now = Date.now()) {
+  const map = session.warned || (session.warned = new Map());
+  for (const [k, t] of map) if (now - t > DAY_MS) map.delete(k);
+  const last = map.get(key) || 0;
+  if (now - last < DAY_MS) return false;
+  map.set(key, now);
+  return true;
+}
+
+// Anti-call: incoming call reject karein + caller ko notify karein.
+// Sirf 'offer' status wali calls (nayi incoming call) handle hoti hain.
+async function handleCall(session, call) {
+  if (!session.settings?.antiCall) return false;
+  if (!call || call.status !== 'offer') return false;
+  const sock = session.sock;
+  if (!sock) return false;
+  try {
+    await sock.rejectCall(call.id, call.from);
+  } catch (err) {
+    log('reject call failed:', err.message);
+  }
+  try {
+    await sock.sendMessage(call.from, {
+      text: '📵 Calls allow nahi hain — message likhein, .menu se commands dekhein.',
+    });
+  } catch { /* caller ko message na ja sake to bhi call reject ho gayi */ }
+  return true;
+}
+
+// Auto Status Seen + Auto Status Reply.
+// Status message ho to true return karta hai (handled). Apne khud ke
+// status (fromMe) ko kabhi nahi chheerta.
+// autoStatus OFF ho to status ko bilkul ignore karta hai — na view, na react.
+// autoStatus ON ho to status view karta hai (readMessages) + ❤️ react karta
+// hai; aur statusReply khaali na ho to status owner ko usi text ka jawab
+// bhejta hai (status reply — quoted).
+async function handleStatus(session, msg) {
+  if (msg.key.remoteJid !== 'status@broadcast') return false;
+  if (msg.key.fromMe) return true;
+  const sock = session.sock;
+  const settings = session.settings;
+  if (!settings.autoStatus) return true;
+  try {
+    await sock.readMessages([msg.key]); // mark viewed (Auto Status Seen)
+    await sock.sendMessage(msg.key.remoteJid, { react: { text: AUTO_EMOJI, key: msg.key } });
+  } catch (err) {
+    log('auto-status failed:', err.message);
+  }
+  const replyText = (settings.statusReply || '').trim();
+  if (replyText) {
+    const owner = msg.key.participant || null;
+    if (owner) {
+      try {
+        await sock.sendMessage(owner, { text: withChannelLink(replyText, settings) }, { quoted: msg });
+      } catch (err) {
+        log('auto-status reply failed:', err.message);
+      }
+    }
+  }
+  return true;
+}
+
+const AI_AUTOREPLY_PROMPT =
+  'You are a friendly WhatsApp assistant for the NAWAB ZADA MD bot. ' +
+  'Reply to the user\'s message below with a short, thoughtful, helpful answer ' +
+  'in the SAME language the message is written in (Urdu, Roman Urdu, or English). ' +
+  'Keep it to 1-3 short lines.\n\nUser message: ';
+
+// Plain (non-command) message ka jawab.
+// aiAutoReply ON ho to asal AI jawab (per-user key pehle, phir env key);
+// key nahi ya AI fail ho to greeting fallback (24h limit, autoReply on ho to);
+// aiAutoReply OFF ho to poori khamoshi — na AI jawab, na greeting.
+// Commands is se mutasir nahi hote (wo upar handle ho chuke hain).
+// Returns true agar kuch bheja gaya.
+async function handlePlainMessage(session, msg, text) {
+  const sock = session.sock;
+  const settings = session.settings;
+  const jid = msg.key.remoteJid;
+  if (!settings.aiAutoReply) return false;
+  const ai = await askAI({ env, settings }, AI_AUTOREPLY_PROMPT + text);
+  if (ai.ok) {
+    await sock.sendMessage(jid, { text: withChannelLink(ai.text, settings) }, { quoted: msg });
+    return true;
+  }
+  // Key nahi ya AI fail — greeting fallback (24h limit), kabhi fake AI nahi.
+  if (settings.autoReply && shouldGreet(session, jid)) {
+    const greeting =
+      `Assalam-o-Alaikum! 👋 Main *${BOT_NAME}* hoon.\n` +
+      `.menu likhein — menu, sticker aur baaki features dekhne ke liye.`;
+    await sock.sendMessage(jid, { text: withChannelLink(greeting, settings) }, { quoted: msg });
+    if (settings.voice) await sendVoiceNote(sock, jid);
+    return true;
+  }
+  return false;
 }
 
 // ---------- sessions: one socket per paired number ----------
@@ -217,6 +394,8 @@ async function startSocket(number) {
     startedAt: Date.now(),
     settings: loadSettings(number),
     recentTexts: new Map(),
+    greeted: new Map(), // auto-reply 24h limit (chat JID -> timestamp)
+    warned: new Map(),  // group safety warnings (key -> timestamp)
   };
   session.state = 'connecting';
   sessions.set(number, session);
@@ -278,17 +457,33 @@ async function startSocket(number) {
     }
   });
 
+  // Anti-call: incoming calls reject karein (setting on ho to).
+  sock.ev.on('call', async (calls) => {
+    for (const call of calls || []) {
+      try {
+        await handleCall(session, call);
+      } catch (err) {
+        log('call handler failed:', err.message);
+      }
+    }
+  });
+
   // Group join / leave notices.
   sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
-    if (!session.settings.groupWelcome) return;
+    if (action === 'add' && !session.settings.groupWelcome) return;
+    if (action === 'remove' && !session.settings.groupGoodbye) return;
     try {
       const names = participants.map((p) => '@' + p.split('@')[0]).join(', ');
-      let text =
-        action === 'add'
-          ? `Welcome ${names}! 👋 ${BOT_NAME} me khushamdeed. .menu likhein.`
-          : action === 'remove'
-            ? `Allah Hafiz ${names}.`
-            : null;
+      let text = null;
+      if (action === 'add') {
+        text = session.settings.welcomeText
+          ? session.settings.welcomeText.replaceAll('{user}', names)
+          : `Welcome ${names}! 👋 ${BOT_NAME} me khushamdeed. .menu likhein.`;
+      } else if (action === 'remove') {
+        text = session.settings.goodbyeText
+          ? session.settings.goodbyeText.replaceAll('{user}', names)
+          : `Allah Hafiz ${names}.`;
+      }
       if (text) {
         text = withChannelLink(text, session.settings);
         await sock.sendMessage(id, { text, mentions: participants });
@@ -328,18 +523,47 @@ async function onMessage(number, msg) {
 
   const jid = msg.key.remoteJid;
   const text = getText(msg);
+  // Owner ke apne messages me sender = paired number khud (1:1 chats me
+  // participant nahi hota, remoteJid dusre bande ka hota hai).
+  const senderJid = msg.key.fromMe ? number + '@s.whatsapp.net' : (msg.key.participant || jid);
+  const ownerCtx = { sender: senderJid, sessionNumber: number, env, settings };
 
-  // --- Auto-status: view + react to status broadcasts (per-user setting).
-  if (jid === 'status@broadcast') {
-    if (!settings.autoStatus) return;
-    try {
-      await sock.readMessages([msg.key]); // mark viewed
-      await sock.sendMessage(jid, { react: { text: AUTO_EMOJI, key: msg.key } });
-    } catch (err) {
-      log('auto-status failed:', err.message);
+  // --- Auto-read: incoming message ko read mark karein.
+  if (settings.autoRead) {
+    try { await sock.readMessages([msg.key]); } catch { /* ignore */ }
+  }
+
+  // --- Anti-viewonce: view-once media ko dobara bhej dein.
+  const vo = msg.message.viewOnceMessage || msg.message.viewOnceMessageV2;
+  if (vo && settings.antiViewOnce) {
+    const inner = vo.message || {};
+    const voType = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
+    if (voType) {
+      try {
+        const buf = await downloadMediaMessage(
+          { key: msg.key, message: inner },
+          'buffer',
+          {},
+          { logger, reuploadRequest: sock.updateMediaMessage }
+        );
+        if (buf) {
+          const payload = voType === 'audio'
+            ? { audio: buf, mimetype: 'audio/ogg; codecs=opus' }
+            : { [voType]: buf, caption: '👁️ View-once media — anti-viewonce' };
+          await sock.sendMessage(jid, payload);
+        }
+      } catch (err) {
+        log('anti-viewonce failed:', err.message);
+      }
     }
     return;
   }
+
+  // --- Banned users: bot un ko kuch jawab nahi deta (owner/sudo nahi).
+  if (isBanned(ownerCtx) && !isOwner(ownerCtx)) return;
+
+  // --- Auto-status: view + react + optional reply (per-user settings).
+  if (await handleStatus(session, msg)) return;
 
   // Anti-delete: a deleted message arrives as a REVOKE protocol message.
   const proto = msg.message.protocolMessage;
@@ -364,6 +588,12 @@ async function onMessage(number, msg) {
   if (msg.key.fromMe && !parsed) return;
   rememberText(session, jid, msg.key, text, msg.key.participant || msg.key.remoteJid);
 
+  // --- Self mode: sirf owner/sudo ke commands chalte hain.
+  if (settings.mode === 'self' && parsed && !isOwner(ownerCtx)) {
+    await sock.sendMessage(jid, { text: 'Bot self mode me hai — sirf owner use kar sakta hai.' }, { quoted: msg });
+    return;
+  }
+
   // --- Auto-emoji: react to each incoming message from others.
   if (settings.autoEmoji && !msg.key.fromMe) {
     try {
@@ -375,6 +605,30 @@ async function onMessage(number, msg) {
 
   const isGroup = jid.endsWith('@g.us');
 
+  // --- Group safety: anti-link / anti-badword (plain messages only,
+  // sirf groups me, sirf dusron ke messages — commands kabhi delete nahi).
+  if (isGroup && !parsed && !msg.key.fromMe) {
+    const reason = shouldDeleteMessage(settings, isGroup, text);
+    if (reason) {
+      try {
+        await sock.sendMessage(jid, {
+          delete: { remoteJid: jid, fromMe: false, id: msg.key.id, participant: msg.key.participant },
+        });
+      } catch (err) {
+        log('safety delete failed:', err.message);
+      }
+      if (warnOnce(session, `${jid}:${senderJid}:${reason}`)) {
+        const warnText = reason === 'link'
+          ? `⚠️ @${jidDigits(senderJid)} — is group me links allow nahi hain.`
+          : `⚠️ @${jidDigits(senderJid)} — ghalat zubaan use na karein.`;
+        try {
+          await sock.sendMessage(jid, { text: warnText, mentions: [senderJid] });
+        } catch { /* ignore */ }
+      }
+      return;
+    }
+  }
+
   if (parsed) {
     const reply = await handleCommand({
       sock,
@@ -382,10 +636,22 @@ async function onMessage(number, msg) {
       command: parsed.command,
       args: parsed.args,
       rawArgs: parsed.rawArgs,
-      sender: msg.key.participant || jid,
+      sender: senderJid,
       isGroup,
       env,
       settings,
+      sessionNumber: number,
+      startedAt: serverStartedAt,
+      // Settings commands (.welcome/.ban/...) isi se save karte hain —
+      // settings page wali API bhi wahi applySettingsPatch use karti hai.
+      updateSettings: (patch) => {
+        const s = sessions.get(number);
+        if (!s) return null;
+        const next = applySettingsPatch(s.settings, patch);
+        try { saveSettings(number, next); } catch (err) { log('settings save failed:', err.message); return null; }
+        s.settings = next;
+        return next;
+      },
       downloadMedia: async (m) => {
         const buf = await downloadMediaMessage(m, 'buffer', {}, {
           logger,
@@ -404,13 +670,10 @@ async function onMessage(number, msg) {
     return;
   }
 
-  // --- Auto-reply: one short reply per plain message, never to own messages.
-  if (settings.autoReply && !msg.key.fromMe) {
-    const greeting =
-      `Assalam-o-Alaikum! 👋 Main *${BOT_NAME}* hoon.\n` +
-      `.menu likhein — menu, sticker aur baaki features dekhne ke liye.`;
-    await sock.sendMessage(jid, { text: withChannelLink(greeting, settings) }, { quoted: msg });
-    if (settings.voice) await sendVoiceNote(sock, jid);
+  // --- Plain messages: AI auto-reply / greeting fallback / khamoshi.
+  // (Auto-emoji par koi limit nahi — wo har message par lagta hai.)
+  if (!msg.key.fromMe) {
+    await handlePlainMessage(session, msg, text);
   }
 }
 
@@ -418,7 +681,16 @@ async function onMessage(number, msg) {
 
 app.get('/health', (req, res) => {
   const anyOpen = [...sessions.values()].some((s) => s.state === 'open');
-  res.json({ bot: BOT_NAME, status: 'ok', state: anyOpen ? 'open' : 'stopped', maxSessions: MAX_SESSIONS, sessions: sessions.size });
+  res.json({ bot: BOT_NAME, version: VERSION, status: 'ok', state: anyOpen ? 'open' : 'stopped', maxSessions: MAX_SESSIONS, sessions: sessions.size });
+});
+
+// GET /config — AI Connect fields ke liye server env defaults (key KABHI
+// nahi bhejte — sirf URL aur model, taake page unhe prefill kar sake).
+app.get('/config', (req, res) => {
+  res.json({
+    aiApiUrl: env.AI_API_URL || '',
+    aiModel: env.AI_MODEL || '',
+  });
 });
 
 // Pairing page + its assets are served by this same server, so the
@@ -444,6 +716,7 @@ app.get('/status', (req, res) => {
   const anyConnecting = list.some((s) => s.state === 'connecting');
   res.json({
     bot: BOT_NAME,
+    version: VERSION,
     state: anyOpen ? 'open' : anyConnecting ? 'connecting' : 'stopped',
     paired: pairedCount > 0,
     sessions: list,
@@ -472,10 +745,7 @@ app.post('/settings', (req, res) => {
   }
   const incoming = (req.body && req.body.settings) || {};
   const current = sessions.get(number)?.settings || loadSettings(number);
-  const next = { ...current };
-  for (const k of SETTING_KEYS) {
-    if (typeof incoming[k] === 'boolean') next[k] = incoming[k];
-  }
+  const next = applySettingsPatch(current, incoming);
   try {
     saveSettings(number, next);
   } catch (err) {
@@ -485,6 +755,51 @@ app.post('/settings', (req, res) => {
   if (session) session.settings = next; // live update, no restart needed
   log('settings saved for', maskNumber(number));
   return res.json({ ok: true, number: maskNumber(number), settings: next });
+});
+
+// ---------- session backup ----------
+
+// GET /backup?number=... — is number ki session files ka JSON download.
+// Trust model /settings jaisa hai (koi password nahi — jo backend URL
+// janta hai wo backup le sakta hai). Backup me creds.json + settings.json
+// hoti hain. RESTORE: backup JSON se files nikaal kar wapas
+// session/<number>/ me rakh dein, server restart karein — session
+// reconnect ho jayegi. Asal fix Railway Volume hai (UPLOAD.md dekhein);
+// backup sirf safety net hai, redeploy se pehle le lena behtar hai.
+app.get('/backup', (req, res) => {
+  const number = cleanNumber(req.query.number);
+  if (!number || number.length < 7 || number.length > 15) {
+    return res.status(400).json({ error: 'Sahi WhatsApp number dein (country code ke saath, sirf digits).' });
+  }
+  if (!isPaired(number)) {
+    return res.status(404).json({ error: 'Is number ki session nahi mili — pehle pair karein.' });
+  }
+  const dir = sessionDir(number);
+  const files = {};
+  let found = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        files[f] = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        found++;
+      } catch { /* corrupt file skip karein */ }
+    }
+  } catch (err) {
+    return res.status(500).json({ error: 'Backup parhte waqt error: ' + err.message });
+  }
+  if (!found) {
+    return res.status(404).json({ error: 'Session files nahi milin — dobara pair karein.' });
+  }
+  res.setHeader('Content-Disposition', `attachment; filename="nawab-zada-md-backup-${number}.json"`);
+  return res.json({
+    bot: BOT_NAME,
+    version: VERSION,
+    number,
+    backedUpAt: new Date().toISOString(),
+    restoreNote: 'Is JSON se har file ko wapas session/<number>/ me same naam se rakh dein, phir server restart karein.',
+    files,
+  });
 });
 
 app.post('/pair', async (req, res) => {
@@ -539,8 +854,12 @@ app.post('/logout', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-  log(`${BOT_NAME} backend listening on port ${PORT} (Phase 2, max ${MAX_SESSIONS} sessions)`);
+  log(`${BOT_NAME} backend listening on port ${PORT} (Phase 4, max ${MAX_SESSIONS} sessions)`);
   log('WARNING: unofficial Baileys bot — test number only, ban risk hai.');
   // Reconnect previously paired sessions so a redeploy keeps users online.
   restoreSessions().catch((e) => log('restoreSessions failed:', e.message));
 });
+
+// Tests ke liye export (server phir bhi chalu hota hai — test process
+// end par process.exit karta hai).
+module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, onMessage, applySettingsPatch, DEFAULT_SETTINGS, _sessions: sessions };

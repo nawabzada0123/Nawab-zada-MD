@@ -1,11 +1,13 @@
 {
   "dependencies": {
+    "@distube/ytdl-core": "^5.2.1",
     "@whiskeysockets/baileys": "^7.0.0",
     "express": "^4.21.2",
+    "ffmpeg-static": "^5.2.0",
     "pino": "^9.3.2",
     "qrcode-terminal": "^0.12.0"
   },
-  "description": "NAWAB ZADA MD — own WhatsApp Multi-Device bot (Baileys). Phase 2: multi-user sessions, channel link, voice note, per-user settings, auto-reply/status/emoji, group .tagall. Unofficial — use a TEST number only.",
+  "description": "NAWAB ZADA MD — own WhatsApp Multi-Device bot (Baileys). Phase 4: built-in YouTube downloader (@distube/ytdl-core, no API needed), games (.tictactoe/.quiz), group safety (.antilink/.antibadword/.anticall), .pair, daily commands (.quran/.hadith/.translate/.news, free no-key), session backup (GET /backup), auto-reply once per 24h per chat, plus Phase 3 boxed menu, channel poster .list, group admin, settings-as-commands, audio effects (ffmpeg-static), downloaders, moderation, multi-user sessions, channel link, voice note. Unofficial — use a TEST number only.",
   "engines": {
     "node": ">=20"
   },
@@ -18,5 +20,5 @@
     "start": "node index.js"
   },
   "type": "commonjs",
-  "version": "2.0.0"
+  "version": "4.0.0"
 }

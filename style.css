@@ -61,6 +61,13 @@ input {
   color: var(--text); font-size: 16px;
 }
 input:focus { outline: 2px solid var(--gold); }
+select {
+  width: 100%; padding: 12px; border-radius: 10px;
+  border: 1px solid var(--border); background: #14213d;
+  color: var(--text); font-size: 16px;
+}
+select:focus { outline: 2px solid var(--gold); }
+.card h3 { font-size: 16px; margin: 18px 0 4px; }
 .btn {
   background: var(--gold); color: #0b1020; border: none;
   border-radius: 10px; padding: 10px 16px;

@@ -29,15 +29,36 @@ const settingsNumber = $('settingsNumber');
 const settingsMsg = $('settingsMsg');
 
 // Settings toggles: checkbox id -> settings key (backend /settings API).
+// channelLink yahan NAHI hai — wo LOCKED hai (hamesha ON), koi toggle nahi.
 const SETTING_FIELDS = {
-  setChannelLink: 'channelLink',
   setVoice: 'voice',
   setAutoReply: 'autoReply',
   setAutoStatus: 'autoStatus',
+  setAiAutoReply: 'aiAutoReply',
   setAutoEmoji: 'autoEmoji',
   setGroupWelcome: 'groupWelcome',
+  setGroupGoodbye: 'groupGoodbye',
+  setAutoRead: 'autoRead',
   setAntiDelete: 'antiDelete',
+  setAntiViewOnce: 'antiViewOnce',
+  setAntiLink: 'antiLink',
+  setAntiBadword: 'antiBadword',
+  setAntiCall: 'antiCall',
 };
+
+// Text fields: input id -> settings key.
+const TEXT_FIELDS = {
+  setStatusReply: 'statusReply',
+  setWelcomeText: 'welcomeText',
+  setGoodbyeText: 'goodbyeText',
+  setAiApiUrl: 'aiApiUrl',
+  setAiModel: 'aiModel',
+};
+// Mode select (public/self) — string setting, toggle nahi.
+const MODE_FIELD = 'setMode';
+
+let envDefaults = { aiApiUrl: '', aiModel: '' }; // GET /config se aate hain
+let savedAiKeySet = false; // loadSettings se pata chalta hai (key kabhi dikhate nahi)
 
 let countdownTimer = null;
 let pairPollTimer = null;
@@ -53,6 +74,23 @@ function fillSettings(s) {
     const el = $(id);
     if (el) el.checked = s[key] === true;
   }
+  for (const [id, key] of Object.entries(TEXT_FIELDS)) {
+    const el = $(id);
+    if (!el) continue;
+    // AI URL/Model: saved value na ho to env default prefill karein.
+    if (key === 'aiApiUrl') el.value = s[key] || envDefaults.aiApiUrl || '';
+    else if (key === 'aiModel') el.value = s[key] || envDefaults.aiModel || '';
+    else el.value = s[key] || '';
+  }
+  const modeEl = $(MODE_FIELD);
+  if (modeEl) modeEl.value = s.mode === 'self' ? 'self' : 'public';
+  // AI key kabhi input me nahi dikhate — sirf batate hain ke set hai ya nahi.
+  savedAiKeySet = Boolean(s.aiApiKey);
+  const keyEl = $('setAiApiKey');
+  if (keyEl) {
+    keyEl.value = '';
+    keyEl.placeholder = savedAiKeySet ? 'Key set hai — badalne ke liye nayi key likhein' : 'sk-... (aapki apni AI key)';
+  }
 }
 
 function readSettingsForm() {
@@ -61,7 +99,25 @@ function readSettingsForm() {
     const el = $(id);
     if (el) out[key] = el.checked;
   }
+  for (const [id, key] of Object.entries(TEXT_FIELDS)) {
+    const el = $(id);
+    if (el) out[key] = el.value.trim().slice(0, 500);
+  }
+  const modeEl = $(MODE_FIELD);
+  if (modeEl) out.mode = modeEl.value === 'self' ? 'self' : 'public';
+  // AI key: khaali chhoda ho to purani key rehne dein (patch me na bhejein).
+  const keyEl = $('setAiApiKey');
+  if (keyEl && keyEl.value.trim()) out.aiApiKey = keyEl.value.trim().slice(0, 500);
   return out;
+}
+
+// GET /config — AI URL/Model ke server env defaults (key kabhi nahi aati).
+async function loadConfig() {
+  try {
+    const res = await fetch(backendUrl().replace(/\/$/, '') + '/config', { signal: AbortSignal.timeout(8000) });
+    const data = await res.json();
+    if (res.ok) envDefaults = { aiApiUrl: data.aiApiUrl || '', aiModel: data.aiModel || '' };
+  } catch { /* env defaults ke baghair bhi page chalta hai */ }
 }
 
 function showSettings(number) {
@@ -240,7 +296,32 @@ $('saveBackend').addEventListener('click', () => {
 });
 $('loadSettingsBtn').addEventListener('click', () => loadSettings(settingsNumber.value));
 $('saveSettingsBtn').addEventListener('click', saveSettings);
+$('clearAiKeyBtn').addEventListener('click', async () => {
+  const number = settingsNumber.value.replace(/\D/g, '');
+  if (number.length < 7 || number.length > 15) {
+    setSettingsMsg('Pehle upar apna paired number likhein.', 'err');
+    return;
+  }
+  setSettingsMsg('AI key clear ho rahi hai…', '');
+  try {
+    const res = await fetch(backendUrl().replace(/\/$/, '') + '/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ number, settings: { aiApiKey: '' } }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    savedAiKeySet = false;
+    const keyEl = $('setAiApiKey');
+    if (keyEl) { keyEl.value = ''; keyEl.placeholder = 'sk-... (aapki apni AI key)'; }
+    setSettingsMsg('AI key clear kar di gayi.', 'ok');
+  } catch (e) {
+    setSettingsMsg('Key clear nahi ho saki: ' + e.message, 'err');
+  }
+});
 
 backendInput.value = backendUrl();
 if (backendUrl()) backendSaved.textContent = 'Saved: ' + backendUrl();
+loadConfig();
 checkServer();

@@ -1,42 +1,215 @@
 /**
- * NAWAB ZADA MD — command handlers (original code).
+ * NAWAB ZADA MD — command handlers (Phase 4).
  *
  * Prefix: "."
- * Every handler returns a string to send, or null when it already sent
- * something itself (e.g. a sticker). Nothing here ever fakes a result:
- * if a feature has no API key configured, it says so plainly.
+ * Version: 4.0.0 — Phase 3 + games (.tictactoe/.quiz, in-memory state),
+ * group safety (.antilink/.antibadword/.anticall), .pair, daily
+ * commands (.quran/.hadith/.translate/.news — all free, no key).
+ * Menu style + commands modelled on the ADEEL-MD menu the owner sent
+ * (238 commands), built as an HONEST subset: every command that needs
+ * a key/API says so plainly when unset. Nothing here ever fakes a
+ * result, a download link, or a media file.
+ *
+ * Every media message the bot sends carries the WhatsApp channel link
+ * in its caption (the "shared via the channel" model). Stickers cannot
+ * carry a caption on WhatsApp, so the channel link travels as the
+ * immediate follow-up text after a sticker.
  */
 
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
+const VERSION = '4.0.0';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
-// har reply ke saath CHANNEL_FOOTER jodta hai, jab tak user ne settings
-// me channel link band na kiya ho).
+// har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
+// hamesha ON, koi setting use band nahi kar sakti). Media messages ki
+// caption me bhi yehi link hoti hai.
 const CHANNEL_LINK = 'https://whatsapp.com/channel/0029VbAkDY78fewkogz8ci0Y';
 const CHANNEL_FOOTER = `\n\n📢 Hamara WhatsApp channel follow karein:\n${CHANNEL_LINK}`;
 
-const MENU_TEXT = `*${BOT_NAME}* — Menu
+// Pairing site — .list poster ki caption me ye link hoti hai.
+const PAIRING_URL =
+  (process.env.PUBLIC_URL || 'https://nawab-zada-md-production.up.railway.app/').replace(/\/$/, '') + '/';
 
-*General*
-.menu — ye list
-.list — yehi list dobara
-.ping — speed check
-.owner — owner ka number
+// Poster image jo .list par bhejti hai (channel post wali tasveer).
+const POSTER_FILE = path.join(__dirname, 'channel-poster.webp');
 
-*Tools*
-.sticker — photo/video ko sticker banao
-  (photo ya video par reply karke likhein)
-.ai <sawal> — AI se sawal (key lagegi to)
-.download <link> — video download (API lagegi to)
+// ---------- command registry (menu + real command count) ----------
 
-*Group*
-.tagall — group ke sab members ko tag karein (sirf admin)
+const COMMANDS = [
+  // AI — sab ek hi backend par chalte hain (aliases, fake names nahi).
+  { cmd: 'ai', cat: 'AI', desc: 'AI se sawal (key lagegi to)' },
+  { cmd: 'gpt', cat: 'AI', desc: 'AI (same backend)' },
+  { cmd: 'gemini', cat: 'AI', desc: 'AI (same backend)' },
+  { cmd: 'chatgpt', cat: 'AI', desc: 'AI (same backend)' },
+  { cmd: 'deepseek', cat: 'AI', desc: 'AI (same backend)' },
+  { cmd: 'study', cat: 'AI', desc: 'study sawal — step by step (key lagegi to)' },
+  // DOWNLOAD
+  { cmd: 'play', cat: 'DOWNLOAD', desc: '<naam> — gaana/audio' },
+  { cmd: 'playv', cat: 'DOWNLOAD', desc: '<naam> — video' },
+  { cmd: 'video', cat: 'DOWNLOAD', desc: '<naam> — video' },
+  { cmd: 'song', cat: 'DOWNLOAD', desc: '<naam> — gaana/audio' },
+  { cmd: 'tiktok', cat: 'DOWNLOAD', desc: '<link> — TikTok video' },
+  { cmd: 'fb', cat: 'DOWNLOAD', desc: '<link> — Facebook video' },
+  { cmd: 'igdl', cat: 'DOWNLOAD', desc: '<link> — Instagram media' },
+  { cmd: 'spotify', cat: 'DOWNLOAD', desc: '<link> — Spotify audio' },
+  { cmd: 'apk', cat: 'DOWNLOAD', desc: '<naam> — APK download' },
+  { cmd: 'movie', cat: 'DOWNLOAD', desc: '<naam> — movie search + link' },
+  { cmd: 'download', cat: 'DOWNLOAD', desc: '<link> — video download' },
+  // AUDIO
+  { cmd: 'bass', cat: 'AUDIO', desc: 'replied audio — bass boost' },
+  { cmd: 'slow', cat: 'AUDIO', desc: 'replied audio — slow' },
+  { cmd: 'fast', cat: 'AUDIO', desc: 'replied audio — fast' },
+  { cmd: 'nightcore', cat: 'AUDIO', desc: 'replied audio — nightcore' },
+  { cmd: 'robot', cat: 'AUDIO', desc: 'replied audio — robot voice' },
+  { cmd: 'chipmunk', cat: 'AUDIO', desc: 'replied audio — chipmunk' },
+  { cmd: 'reverse', cat: 'AUDIO', desc: 'replied audio — reverse' },
+  { cmd: 'deep', cat: 'AUDIO', desc: 'replied audio — deep voice' },
+  { cmd: 'smooth', cat: 'AUDIO', desc: 'replied audio — smooth' },
+  { cmd: 'toptt', cat: 'AUDIO', desc: 'audio → voice note' },
+  { cmd: 'tomp3', cat: 'AUDIO', desc: 'voice note → mp3' },
+  // GAME — state sirf memory me hoti hai (ek game per chat), restart par khatam.
+  { cmd: 'tictactoe', cat: 'GAME', desc: 'bot ke saath tic-tac-toe (1-9)' },
+  { cmd: 'quiz', cat: 'GAME', desc: '5 sawal — general knowledge quiz' },
+  // GROUP
+  { cmd: 'kick', cat: 'GROUP', desc: 'member nikaalein (admin)' },
+  { cmd: 'promote', cat: 'GROUP', desc: 'admin banayein (admin)' },
+  { cmd: 'demote', cat: 'GROUP', desc: 'admin hatayein (admin)' },
+  { cmd: 'add', cat: 'GROUP', desc: '<number> — member add (admin)' },
+  { cmd: 'invite', cat: 'GROUP', desc: 'group invite link (admin)' },
+  { cmd: 'close', cat: 'GROUP', desc: 'group band (admin)' },
+  { cmd: 'open', cat: 'GROUP', desc: 'group kholein (admin)' },
+  { cmd: 'hidetag', cat: 'GROUP', desc: '<text> — sab ko tag, bina dikhaye (admin)' },
+  { cmd: 'tagadmins', cat: 'GROUP', desc: 'admins ko tag karein' },
+  { cmd: 'tagall', cat: 'GROUP', desc: 'sab ko tag karein (admin)' },
+  { cmd: 'leave', cat: 'GROUP', desc: 'bot group chhor de' },
+  { cmd: 'out', cat: 'GROUP', desc: 'bot group chhor de' },
+  // UTILITY
+  { cmd: 'sticker', cat: 'UTILITY', desc: 'photo/video se sticker' },
+  { cmd: 'tourl', cat: 'UTILITY', desc: 'replied media ka link' },
+  { cmd: 'weather', cat: 'UTILITY', desc: '<city> — mausam' },
+  { cmd: 'uptime', cat: 'UTILITY', desc: 'bot kitni der se online hai' },
+  { cmd: 'ping2', cat: 'UTILITY', desc: 'speed check (2)' },
+  { cmd: 'id', cat: 'UTILITY', desc: 'chat / user ID' },
+  { cmd: 'rmbg', cat: 'UTILITY', desc: 'background remove (key chahiye)' },
+  // DAILY — free, koi key nahi chahiye.
+  { cmd: 'quran', cat: 'DAILY', desc: '<surah no. ya random> — Quran ayah + tarjuma' },
+  { cmd: 'hadith', cat: 'DAILY', desc: 'random sahih hadith (source ke saath)' },
+  { cmd: 'translate', cat: 'DAILY', desc: '<lang> <text> — tarjuma (ur/en/ar/hi)' },
+  { cmd: 'news', cat: 'DAILY', desc: 'top 5 khabrein (BBC)' },
+  // SETTINGS (owner only)
+  { cmd: 'welcome', cat: 'SETTINGS', desc: 'welcome on/off (owner)' },
+  { cmd: 'goodbye', cat: 'SETTINGS', desc: 'goodbye on/off (owner)' },
+  { cmd: 'setwelcome', cat: 'SETTINGS', desc: '<text> — welcome message (owner)' },
+  { cmd: 'setgoodbye', cat: 'SETTINGS', desc: '<text> — goodbye message (owner)' },
+  { cmd: 'autoread', cat: 'SETTINGS', desc: 'auto-read on/off (owner)' },
+  { cmd: 'autoreact', cat: 'SETTINGS', desc: 'auto-emoji on/off (owner)' },
+  { cmd: 'antidelete', cat: 'SETTINGS', desc: 'anti-delete on/off (owner)' },
+  { cmd: 'antiviewonce', cat: 'SETTINGS', desc: 'anti-viewonce on/off (owner)' },
+  { cmd: 'statusview', cat: 'SETTINGS', desc: 'auto-status on/off (owner)' },
+  { cmd: 'setstatusreply', cat: 'SETTINGS', desc: '<text> — status reply (owner)' },
+  { cmd: 'aiautoreply', cat: 'SETTINGS', desc: 'AI auto-reply on/off (owner)' },
+  { cmd: 'antilink', cat: 'SETTINGS', desc: 'anti-link on/off (owner)' },
+  { cmd: 'antibadword', cat: 'SETTINGS', desc: 'anti-badword on/off (owner)' },
+  { cmd: 'anticall', cat: 'SETTINGS', desc: 'anti-call on/off (owner)' },
+  { cmd: 'mode', cat: 'SETTINGS', desc: 'public/self (owner)' },
+  { cmd: 'settings', cat: 'SETTINGS', desc: 'apni settings dekhein (owner)' },
+  // MODERATION (owner only)
+  { cmd: 'ban', cat: 'MODERATION', desc: 'user ban (owner)' },
+  { cmd: 'unban', cat: 'MODERATION', desc: 'user unban (owner)' },
+  { cmd: 'banlist', cat: 'MODERATION', desc: 'banned users (owner)' },
+  { cmd: 'sudo', cat: 'MODERATION', desc: 'sudo add (owner)' },
+  { cmd: 'delsudo', cat: 'MODERATION', desc: 'sudo remove (owner)' },
+  { cmd: 'listsudo', cat: 'MODERATION', desc: 'sudo list (owner)' },
+  // MAIN
+  { cmd: 'menu', cat: 'MAIN', desc: 'ye list' },
+  { cmd: 'list', cat: 'MAIN', desc: 'poster + poora menu' },
+  { cmd: 'help', cat: 'MAIN', desc: 'yehi list' },
+  { cmd: 'owner', cat: 'MAIN', desc: 'owner ka number' },
+  { cmd: 'ping', cat: 'MAIN', desc: 'speed check' },
+  { cmd: 'pair', cat: 'MAIN', desc: 'pairing link + steps' },
+];
 
-*Note:* Ye unofficial bot hai. Test number par
-use karein, main number par ban ka risk hai.`;
+const CATEGORY_ORDER = ['AI', 'DOWNLOAD', 'AUDIO', 'GAME', 'GROUP', 'UTILITY', 'DAILY', 'SETTINGS', 'MODERATION', 'MAIN'];
+const CATEGORY_SMALLCAPS = {
+  AI: 'ᴀɪ',
+  DOWNLOAD: 'ᴅᴏᴡɴʟᴏᴀᴅ',
+  AUDIO: 'ᴀᴜᴅɪᴏ',
+  GAME: 'ɢᴀᴍᴇ',
+  GROUP: 'ɢʀᴏᴜᴘ',
+  UTILITY: 'ᴜᴛɪʟɪᴛʏ',
+  DAILY: 'ᴅᴀɪʟʏ',
+  SETTINGS: 'sᴇᴛᴛɪɴɢs',
+  MODERATION: 'ᴍᴏᴅᴇʀᴀᴛɪᴏɴ',
+  MAIN: 'ᴍᴀɪɴ',
+};
+
+function formatUptime(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  const parts = [];
+  if (days) parts.push(`${days} day${days > 1 ? 's' : ''}`);
+  if (hours || days) parts.push(`${hours} hour${hours === 1 ? '' : 's'}`);
+  if (minutes || hours || days) parts.push(`${minutes} minute${minutes === 1 ? '' : 's'}`);
+  parts.push(`${seconds} second${seconds === 1 ? '' : 's'}`);
+  return parts.join(', ');
+}
+
+// Boxed menu — ADEEL-MD wali style, apna branding. Uptime aur command
+// count hamesha ASAL hote hain (server start + registry se gine hue).
+function buildMenu(ctx) {
+  const startedAt = ctx?.startedAt || Date.now();
+  const mode = ctx?.settings?.mode || 'public';
+  const uptime = formatUptime(Date.now() - startedAt);
+  const count = COMMANDS.length;
+  const lines = [];
+  lines.push(`*╭─═━━━ 🌟 ${BOT_NAME} 🌟 ━━━═─╮*`);
+  lines.push(`*│ 👤 ᴏᴡɴᴇʀ: NAWAB ZADA*`);
+  lines.push(`*│ ⚙️ ᴘʀᴇғɪx: ${PREFIX}*`);
+  lines.push(`*│ ⏱️ ᴜᴘᴛɪᴍᴇ: ${uptime}*`);
+  lines.push(`*│ 📊 ᴄᴏᴍᴍᴀɴᴅs: ${count}*`);
+  lines.push(`*│ 🛡️ ᴍᴏᴅᴇ: ${mode}*`);
+  lines.push(`*│ 🏷️ ᴠᴇʀsɪᴏɴ: ${VERSION}*`);
+  lines.push(`*╰─═━━━━━━━━━━━━━━═─╯*`);
+  for (const cat of CATEGORY_ORDER) {
+    const items = COMMANDS.filter((c) => c.cat === cat);
+    if (!items.length) continue;
+    lines.push('');
+    lines.push(`*╭─═━━━ ⚡ ${CATEGORY_SMALLCAPS[cat]} ━━━═─╮*`);
+    for (const it of items) lines.push(`*│ ✦ ${PREFIX}${it.cmd}*`);
+    lines.push(`*╰─═━━━━━━━━━━━━━━═─╯*`);
+  }
+  lines.push('');
+  lines.push(`> *ᴘᴏᴡᴇʀᴇᴅ ʙʏ ${BOT_NAME} 👑*`);
+  return lines.join('\n');
+}
+
+// Static fallback (wahi boxed menu, abhi ka uptime) — purane code ke liye.
+const MENU_TEXT = buildMenu({ startedAt: Date.now(), settings: { mode: 'public' } });
+
+// Caption jo .list poster ke saath jati hai — channel post wali sharing:
+// poster + chhota announcement + pairing link + channel link (tappable).
+const LIST_CAPTION =
+  `👑 *${BOT_NAME}* — Apna WhatsApp Multi-Device Bot 🤖\n` +
+  `\n` +
+  `.menu — poora menu\n` +
+  `.play <naam> — gaana/audio\n` +
+  `.sticker — photo/video se sticker\n` +
+  `.tagall — group mein sab ko tag\n` +
+  `\n` +
+  `🤖 Bot connect karne ke liye:\n${PAIRING_URL}\n` +
+  `\n` +
+  `📢 Hamara WhatsApp channel follow karein:\n${CHANNEL_LINK}`;
 
 function parseCommand(text) {
   if (!text || typeof text !== 'string') return null;
@@ -57,20 +230,954 @@ function isUrl(str) {
   }
 }
 
+// ---------- identity / permission helpers ----------
+
+function jidDigits(jid) {
+  return String(jid || '').replace(/\D/g, '');
+}
+
+// Owner = paired number khud, ya OWNER_NUMBER env, ya sudo list.
+// ctx: { sender, sessionNumber, env, settings }
+function isOwner(ctx) {
+  const s = jidDigits(ctx.sender);
+  if (!s) return false;
+  if (ctx.sessionNumber && s === jidDigits(ctx.sessionNumber)) return true;
+  if (ctx.env?.OWNER_NUMBER && s === jidDigits(ctx.env.OWNER_NUMBER)) return true;
+  const sudo = ctx.settings?.sudo || [];
+  return sudo.some((x) => jidDigits(x) === s);
+}
+
+// Sirf asal owner (sudo nahi) — sudo list badalne ke liye.
+function isRealOwner(ctx) {
+  const s = jidDigits(ctx.sender);
+  if (!s) return false;
+  if (ctx.sessionNumber && s === jidDigits(ctx.sessionNumber)) return true;
+  if (ctx.env?.OWNER_NUMBER && s === jidDigits(ctx.env.OWNER_NUMBER)) return true;
+  return false;
+}
+
+function isBanned(ctx) {
+  const s = jidDigits(ctx.sender);
+  const banned = ctx.settings?.banned || [];
+  return banned.some((x) => jidDigits(x) === s);
+}
+
+// Har media caption me channel link (shared-via-channel model).
+function mediaCaption(title, url) {
+  return `${title}${url ? '\n' + url : ''}${CHANNEL_FOOTER}`;
+}
+
+// ---------- AI backend (per-user key pehle, phir server env) ----------
+
+// AI key/URL/model resolve karein: user ki apni key (settings) pehle,
+// warna server env vars (AI_API_KEY/AI_API_URL/AI_MODEL).
+function resolveAI(ctx) {
+  const key = (ctx.settings?.aiApiKey || '').trim() || (ctx.env?.AI_API_KEY || '').trim();
+  const url = (ctx.settings?.aiApiUrl || '').trim() || (ctx.env?.AI_API_URL || '').trim();
+  const model = (ctx.settings?.aiModel || '').trim() || (ctx.env?.AI_MODEL || '').trim();
+  return { key, url, model };
+}
+
+// AI se jawab lein. Returns { ok: true, text } ya { ok: false, reason }.
+// reason 'nokey' = koi key/URL nahi; 'error' = key hai lekin API fail.
+// Kabhi fake jawab nahi — caller imaandari se batata hai.
+async function askAI(ctx, prompt) {
+  const { key, url, model } = resolveAI(ctx);
+  if (!key || !url) return { ok: false, reason: 'nokey' };
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify({ model: model || 'default', prompt }),
+    });
+    if (!res.ok) return { ok: false, reason: 'error' };
+    const data = await res.json();
+    const text = data.reply || data.text || data.answer || data.choices?.[0]?.message?.content || '';
+    if (!text) return { ok: false, reason: 'error' };
+    return { ok: true, text: String(text).slice(0, 3000) };
+  } catch (err) {
+    console.error('[ai] failed:', err.message);
+    return { ok: false, reason: 'error' };
+  }
+}
+
+// ---------- group helpers ----------
+
+async function groupMeta(sock, jid) {
+  try {
+    return await sock.groupMetadata(jid);
+  } catch {
+    return null;
+  }
+}
+
+// Participant ka admin check — id aur lid dono se match karte hain,
+// kyunki Baileys kabhi LID bhejta hai.
+function partIsAdmin(meta, jid) {
+  if (!meta) return false;
+  const d = jidDigits(jid);
+  const p = (meta.participants || []).find(
+    (x) => jidDigits(x.id) === d || (x.lid && jidDigits(x.lid) === d) || x.id === jid
+  );
+  return Boolean(p && (p.admin === 'admin' || p.admin === 'superadmin'));
+}
+
+function botIsAdmin(meta, sessionNumber) {
+  if (!meta || !sessionNumber) return false;
+  return partIsAdmin(meta, sessionNumber + '@s.whatsapp.net');
+}
+
+// Target nikaalna: pehle mentioned, phir quoted sender, phir number arg.
+function resolveTarget(ctx) {
+  const ci = ctx.msg.message?.extendedTextMessage?.contextInfo;
+  if (ci?.mentionedJid?.length) return ci.mentionedJid[0];
+  if (ci?.quotedMessage && ci?.participant) return ci.participant;
+  const num = (ctx.args[0] || '').replace(/\D/g, '');
+  if (num.length >= 7 && num.length <= 15) return num + '@s.whatsapp.net';
+  return null;
+}
+
+// ---------- GAMES (in-memory only, ek game per chat) ----------
+
+const games = new Map(); // chat JID -> { type, ... } — restart par khatam, settings me nahi.
+
+function renderBoard(b) {
+  const c = (i) => b[i] || String(i + 1);
+  return `${c(0)} | ${c(1)} | ${c(2)}\n---------\n${c(3)} | ${c(4)} | ${c(5)}\n---------\n${c(6)} | ${c(7)} | ${c(8)}`;
+}
+
+const WIN_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+
+function boardWinner(b) {
+  for (const [a, c, d] of WIN_LINES) {
+    if (b[a] && b[a] === b[c] && b[a] === b[d]) return b[a];
+  }
+  if (b.every(Boolean)) return 'draw';
+  return null;
+}
+
+// Bot ki chaal: jeet sake to jeete, warna player ko roke, warna centre,
+// warna corner, warna random khaali khana.
+function botMove(b) {
+  const empty = b.map((v, i) => (v ? -1 : i)).filter((i) => i >= 0);
+  for (const i of empty) { const t = [...b]; t[i] = 'O'; if (boardWinner(t) === 'O') return i; }
+  for (const i of empty) { const t = [...b]; t[i] = 'X'; if (boardWinner(t) === 'X') return i; }
+  if (!b[4]) return 4;
+  const corners = [0, 2, 6, 8].filter((i) => !b[i]);
+  if (corners.length) return corners[Math.floor(Math.random() * corners.length)];
+  return empty[Math.floor(Math.random() * empty.length)];
+}
+
+const QUIZ_POOL = [
+  { q: 'Pakistan ka capital kya hai?', opts: ['Karachi', 'Lahore', 'Islamabad', 'Peshawar'], a: 2 },
+  { q: 'Duniya ka sab se bara ocean kaunsa hai?', opts: ['Atlantic', 'Indian', 'Arctic', 'Pacific'], a: 3 },
+  { q: '15 + 27 = ?', opts: ['42', '32', '52', '41'], a: 0 },
+  { q: 'Quran ki pehli Surah kaunsi hai?', opts: ['Al-Baqarah', 'Al-Fatiha', 'Al-Ikhlas', 'Yaseen'], a: 1 },
+  { q: 'Pakistan ka national animal kaunsa hai?', opts: ['Markhor', 'Lion', 'Tiger', 'Deer'], a: 0 },
+  { q: 'Suraj kis taraf se nikalta hai?', opts: ['West', 'North', 'East', 'South'], a: 2 },
+  { q: 'Insan ke dil me kitne chambers hote hain?', opts: ['2', '3', '4', '5'], a: 2 },
+  { q: 'Paani ka chemical formula kya hai?', opts: ['CO2', 'H2O', 'O2', 'NaCl'], a: 1 },
+  { q: 'Cricket me ek over me kitni balls hoti hain?', opts: ['5', '6', '8', '10'], a: 1 },
+  { q: 'Lahore kis darya ke kinare hai?', opts: ['Indus', 'Ravi', 'Jhelum', 'Chenab'], a: 1 },
+];
+
+function quizQuestionText(game) {
+  const q = game.questions[game.idx];
+  const letters = ['A', 'B', 'C', 'D'];
+  return (
+    `❓ *Sawal ${game.idx + 1}/5:*\n${q.q}\n` +
+    q.opts.map((o, i) => `${letters[i]}) ${o}`).join('\n') +
+    `\n\nJawab likhein: .quiz A`
+  );
+}
+
+// ---------- GROUP SAFETY helpers (decision yahan, enforcement index.js me) ----------
+
+// Chhoti built-in list — sirf saaf gandi zubaan (word-boundary match).
+const BAD_WORDS = [
+  'fuck', 'shit', 'bitch', 'bastard', 'whore', 'slut', 'dick', 'pussy', 'cunt',
+  'madarchod', 'behenchod', 'chutiya', 'gandu', 'randi', 'lund', 'chut', 'gaand', 'harami',
+];
+
+function containsLink(text) {
+  return /(https?:\/\/|www\.|wa\.me\/|chat\.whatsapp\.com|t\.me\/)/i.test(text || '');
+}
+
+function containsBadWord(text) {
+  const t = ' ' + String(text || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ') + ' ';
+  return BAD_WORDS.some((w) => t.includes(' ' + w + ' '));
+}
+
+// Group me plain message par kya karna hai: 'link' | 'badword' | null.
+function shouldDeleteMessage(settings, isGroup, text) {
+  if (!isGroup || !text) return null;
+  if (settings?.antiLink && containsLink(text)) return 'link';
+  if (settings?.antiBadword && containsBadWord(text)) return 'badword';
+  return null;
+}
+
+// ---------- DAILY: .quran / .hadith / .translate / .news (free, no key) ----------
+
+async function fetchJson(url, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'NAWAB-ZADA-MD/4.0' } });
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
+async function fetchText(url, timeoutMs = 15000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'NAWAB-ZADA-MD/4.0' } });
+    if (!res.ok) return null;
+    return await res.text();
+  } catch { return null; } finally { clearTimeout(timer); }
+}
+
+// Quran — alquran.cloud (free, no key). Random ayah: Arabic + English
+// (Saheeh International) + Urdu (Junagarhi) tarjuma.
+const QURAN_API = 'https://api.alquran.cloud/v1';
+
+async function quranRandomAyah() {
+  const data = await fetchJson(`${QURAN_API}/ayah/random`);
+  const ayah = data?.data;
+  if (!ayah || !ayah.text) return null;
+  const num = ayah.number;
+  const [en, ur] = await Promise.all([
+    fetchJson(`${QURAN_API}/ayah/${num}/en.sahih`),
+    fetchJson(`${QURAN_API}/ayah/${num}/ur.junagarhi`),
+  ]);
+  return {
+    arabic: String(ayah.text).trim(),
+    english: en?.data?.text ? String(en.data.text).trim() : '',
+    urdu: ur?.data?.text ? String(ur.data.text).trim() : '',
+    ref: `Surah ${ayah.surah?.englishName || ayah.surah?.number} (${ayah.surah?.number}), Ayah ${ayah.numberInSurah}`,
+  };
+}
+
+async function quranSurah(n) {
+  const [ar, ur] = await Promise.all([
+    fetchJson(`${QURAN_API}/surah/${n}`),
+    fetchJson(`${QURAN_API}/surah/${n}/ur.junagarhi`),
+  ]);
+  const s = ar?.data;
+  if (!s || !Array.isArray(s.ayahs)) return null;
+  const urAyahs = ur?.data?.ayahs || [];
+  return {
+    name: s.name,
+    englishName: s.englishName,
+    translation: s.englishNameTranslation,
+    total: s.numberOfAyahs,
+    revelation: s.revelationType,
+    ayahs: s.ayahs.map((a, i) => ({
+      n: a.numberInSurah,
+      arabic: String(a.text).trim(),
+      urdu: urAyahs[i]?.text ? String(urAyahs[i].text).trim() : '',
+    })),
+  };
+}
+
+// Hadith — curated list, offline, kabhi invent nahi karte. Sirf mashhoor
+// sahih hadithen, asal source + reference number ke saath.
+const HADITHS = [
+  { text: 'Actions are but by intentions, and every man shall have only that which he intended.', source: 'Sahih al-Bukhari 1' },
+  { text: 'None of you [truly] believes until he loves for his brother what he loves for himself.', source: 'Sahih al-Bukhari 13' },
+  { text: 'Cleanliness is half of faith.', source: 'Sahih Muslim 223' },
+  { text: 'The best among you are those who learn the Qur\'an and teach it.', source: 'Sahih al-Bukhari 5027' },
+  { text: 'Whoever believes in Allah and the Last Day, let him speak good or remain silent.', source: 'Sahih al-Bukhari 6018' },
+  { text: 'Allah is Gentle and loves gentleness in all things.', source: 'Sahih al-Bukhari 6927' },
+  { text: 'The strong is not the one who overcomes people by wrestling, but the strong is the one who controls himself in anger.', source: 'Sahih al-Bukhari 6114' },
+  { text: 'You will not enter Paradise until you believe, and you will not believe until you love one another. Spread peace among yourselves.', source: 'Sahih Muslim 54' },
+  { text: 'Make things easy and do not make them difficult; give glad tidings and do not repel people.', source: 'Sahih al-Bukhari 69' },
+  { text: 'The most beloved deeds to Allah are the most consistent, even if they are small.', source: 'Sahih al-Bukhari 6464' },
+  { text: 'Whoever fasts Ramadan out of faith and hope for reward, his previous sins will be forgiven.', source: 'Sahih al-Bukhari 38' },
+  { text: 'Verily, Allah does not look at your appearance or wealth, but He looks at your hearts and actions.', source: 'Sahih Muslim 2564' },
+  { text: 'A Muslim is the one from whose tongue and hand other Muslims are safe.', source: 'Sahih al-Bukhari 10' },
+  { text: 'The best of you are the best to their families, and I am the best of you to my family.', source: 'Jami` at-Tirmidhi 3895' },
+];
+
+// Translate — pehle Google (no-key, client=at — is VM se verify hua),
+// phir MyMemory fallback. Dono fail ho to imaandari se error.
+const LANG_NAMES = { ur: 'Urdu', en: 'English', ar: 'Arabic', hi: 'Hindi', pa: 'Punjabi', ps: 'Pashto', fr: 'French', de: 'German', es: 'Spanish', tr: 'Turkish' };
+
+async function translateText(text, target) {
+  try {
+    const url = 'https://translate.googleapis.com/translate_a/single?client=at&sl=auto&tl=' + encodeURIComponent(target) + '&dt=t&q=' + encodeURIComponent(text);
+    const data = await fetchJson(url, 15000);
+    const out = data?.[0]?.map((seg) => seg?.[0]).filter(Boolean).join('');
+    if (out) return out;
+  } catch { /* fallback */ }
+  try {
+    const data = await fetchJson('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) + '&langpair=auto|' + encodeURIComponent(target), 15000);
+    const out = data?.responseData?.translatedText;
+    if (out && !out.includes('MYMEMORY WARNING')) return out;
+  } catch { /* honest failure below */ }
+  return null;
+}
+
+// News — BBC News RSS (free, public). Top 5 headlines + links.
+async function fetchNews() {
+  const xml = await fetchText('https://feeds.bbci.co.uk/news/rss.xml', 15000);
+  if (!xml) return null;
+  const items = [];
+  const re = /<item>[\s\S]*?<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>[\s\S]*?<link>([\s\S]*?)<\/link>/g;
+  let m;
+  while ((m = re.exec(xml)) && items.length < 5) {
+    const title = m[1].replace(/<!\[CDATA\[|\]\]>/g, '').trim();
+    const link = m[2].trim();
+    if (title && title !== 'BBC News' && link.startsWith('http')) items.push({ title, link });
+  }
+  return items.length ? items : null;
+}
+
+// ---------- .play / .playv helpers (v2 se, waisi ki waisi) ----------
+
+const YT_SEARCH_URL = 'https://www.youtube.com/results?search_query=';
+const YT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
+
+async function searchYouTube(query) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(YT_SEARCH_URL + encodeURIComponent(query), {
+      signal: ctrl.signal,
+      headers: { 'User-Agent': YT_UA, 'Accept-Language': 'en-US,en;q=0.9' },
+    });
+    if (!res.ok) return null;
+    const html = await res.text();
+    const marker = 'var ytInitialData = ';
+    const start = html.indexOf(marker);
+    if (start < 0) return null;
+    let i = start + marker.length;
+    let depth = 0, inStr = false, esc = false, end = -1;
+    for (; i < html.length; i++) {
+      const ch = html[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+    }
+    if (end < 0) return null;
+    const data = JSON.parse(html.slice(start + marker.length, end));
+    const sections = data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || [];
+    for (const sec of sections) {
+      const items = sec?.itemSectionRenderer?.contents || [];
+      for (const it of items) {
+        const v = it?.videoRenderer;
+        if (!v || !v.videoId) continue;
+        const title = v.title?.runs?.map((r) => r.text).join('') || v.title?.simpleText || '';
+        if (!title) continue;
+        return { videoId: v.videoId, title, url: 'https://www.youtube.com/watch?v=' + v.videoId };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Downloader API contract (owner-configured, env DOWNLOADER_API_URL):
+//   GET {API}?url=<url>  (falls back to POST { url })
+//   must return JSON with one of: audio / audioUrl / mp3 / video /
+//   videoUrl / mp4 / download / url — also read inside result / data.
+// Any shape we cannot read = honest failure, never a fake link.
+function pickMediaUrls(data) {
+  if (!data || typeof data !== 'object') return {};
+  const flat = { ...data, ...(data.result || {}), ...(data.data || {}) };
+  const str = (v) => (typeof v === 'string' && v.startsWith('http') ? v : null);
+  return {
+    audioUrl: str(flat.audio) || str(flat.audioUrl) || str(flat.mp3) || null,
+    videoUrl: str(flat.video) || str(flat.videoUrl) || str(flat.mp4) || null,
+    anyUrl: str(flat.download) || str(flat.url) || null,
+  };
+}
+
+async function callDownloaderApi(apiUrl, ytUrl) {
+  const attempts = [
+    () => fetch(apiUrl + (apiUrl.includes('?') ? '&' : '?') + 'url=' + encodeURIComponent(ytUrl), {
+      headers: { 'User-Agent': 'NAWAB-ZADA-MD/3.0' },
+    }),
+    () => fetch(apiUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'NAWAB-ZADA-MD/3.0' },
+      body: JSON.stringify({ url: ytUrl }),
+    }),
+  ];
+  for (const make of attempts) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30000);
+      let res;
+      try {
+        res = await make();
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!res.ok) continue;
+      const data = await res.json().catch(() => null);
+      const urls = pickMediaUrls(data);
+      if (urls.audioUrl || urls.videoUrl || urls.anyUrl) return urls;
+    } catch { /* try next attempt */ }
+  }
+  return null;
+}
+
+// Download a media file with a size cap (WhatsApp audio ~16MB).
+async function fetchMediaBuffer(url, maxBytes) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 60000);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'NAWAB-ZADA-MD/3.0' } });
+    if (!res.ok) return null;
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > maxBytes) return null;
+    return buf;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---------- built-in YouTube downloader (@distube/ytdl-core, pure JS) ----------
+// Koi external API nahi chahiye — YouTube se seedha download karta hai.
+// Is VM se verify hua: real audio (m4a, itag 140) aur video download hota
+// hai. play-dl is VM par YouTube bot-check se block hota hai, aur
+// yt-dlp-exec ko install ke waqt `python` binary chahiye hoti hai —
+// is liye ytdl-core hi chuna gaya (sirf npm install, koi binary nahi).
+// DOWNLOADER_API_URL agar set ho to wo pehle try hota hai (override),
+// warna built-in downloader chalta hai. Dono fail ho to .play
+// imaandari se asal YouTube link + ek line deta hai — kabhi fake media nahi.
+
+let YTDL = null;
+try {
+  const { Ytdl } = require('@distube/ytdl-core');
+  YTDL = new Ytdl();
+} catch {
+  YTDL = null; // package nahi laga to API / honest reply par gir jata hai
+}
+
+const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
+
+// Stream ko buffer me lein — size cap + timeout (na rukne wala download nahi).
+function streamToBuffer(stream, maxBytes, timeoutMs = 90000) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let bytes = 0;
+    let done = false;
+    const finish = (result) => { if (!done) { done = true; resolve(result); } };
+    const timer = setTimeout(() => { try { stream.destroy(); } catch { /* ignore */ } finish(null); }, timeoutMs);
+    stream.on('data', (c) => {
+      bytes += c.length;
+      if (bytes > maxBytes) { clearTimeout(timer); try { stream.destroy(); } catch { /* ignore */ } finish(null); return; }
+      chunks.push(c);
+    });
+    stream.on('end', () => { clearTimeout(timer); finish(Buffer.concat(chunks)); });
+    stream.on('error', () => { clearTimeout(timer); finish(null); });
+  });
+}
+
+// Video + audio ko ek mp4 me mux karein (ffmpeg, -c copy).
+async function muxVideoAudioAsync(videoBuf, audioBuf) {
+  if (!FFMPEG) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nzmd-'));
+  const vFile = path.join(dir, 'v.mp4');
+  const aFile = path.join(dir, 'a.m4a');
+  const outFile = path.join(dir, 'out.mp4');
+  try {
+    fs.writeFileSync(vFile, videoBuf);
+    fs.writeFileSync(aFile, audioBuf);
+    const ok = await runFfmpeg(['-i', vFile, '-i', aFile, '-c:v', 'copy', '-c:a', 'copy', '-shortest', '-y', outFile]);
+    if (!ok || !fs.existsSync(outFile)) return null;
+    return fs.readFileSync(outFile);
+  } catch {
+    return null;
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+// YouTube URL se real media download karein.
+// Returns { kind: 'audio'|'video', buffer, mimetype } ya null (fail).
+async function downloadYouTube(ytUrl, wantVideo) {
+  if (!YTDL) return null;
+  let info;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      info = await YTDL.getInfo(ytUrl);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return null;
+  }
+  const formats = info.formats || [];
+  if (!formats.length) return null;
+
+  if (!wantVideo) {
+    // Best m4a audio (itag 140) — WhatsApp ke liye mp3 me convert karein.
+    const audio = formats.find((f) => f.itag === 140)
+      || formats.filter((f) => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/mp4'))
+        .sort((a, b) => (b.audioBitrate || 0) - (a.audioBitrate || 0))[0];
+    if (!audio) return null;
+    let buf;
+    try {
+      buf = await streamToBuffer(YTDL.download(info, { format: audio }), MAX_MEDIA_BYTES);
+    } catch { return null; }
+    if (!buf || !buf.length) return null;
+    const mp3 = await convertAudio(buf, '.m4a', '.mp3');
+    if (mp3) return { kind: 'audio', buffer: mp3, mimetype: 'audio/mpeg', ext: '.mp3' };
+    return { kind: 'audio', buffer: buf, mimetype: 'audio/mp4', ext: '.m4a' };
+  }
+
+  // Video: pehle progressive mp4 (audio+video ek saath, itag 18/22)
+  // dhoondhein — aisa mila to mux ki zaroorat nahi.
+  const prog = formats
+    .filter((f) => f.hasAudio && f.hasVideo && (f.mimeType || '').includes('video/mp4'))
+    .sort((a, b) => (Number(a.contentLength || 0) - Number(b.contentLength || 0)));
+  for (const cand of prog) {
+    const est = Number(cand.contentLength || 0);
+    if (est && est > MAX_MEDIA_BYTES - 1024 * 1024) continue;
+    let buf = null;
+    try {
+      buf = await streamToBuffer(YTDL.download(info, { format: cand }), MAX_MEDIA_BYTES);
+    } catch { /* next candidate */ }
+    if (buf && buf.length) return { kind: 'video', buffer: buf, mimetype: 'video/mp4', ext: '.mp4' };
+  }
+
+  // Adaptive formats: mp4 video-only + m4a audio, ffmpeg se mux karein.
+  // Quality preference: 360p, phir 240p, phir 144p — sirf jo 15 MB me
+  // sama sake (video + audio ka estimate).
+  const audio = formats.find((f) => f.itag === 140)
+    || formats.filter((f) => f.hasAudio && !f.hasVideo && (f.mimeType || '').includes('audio/mp4'))
+      .sort((a, b) => (b.audioBitrate || 0) - (a.audioBitrate || 0))[0];
+  if (!audio) return null;
+  const audioEst = Number(audio.contentLength || 0);
+  const pref = ['360p', '240p', '144p'];
+  const videoCands = formats
+    .filter((f) => f.hasVideo && !f.hasAudio && (f.mimeType || '').includes('video/mp4') && /avc1/.test(f.mimeType || '') && pref.includes(f.qualityLabel))
+    .sort((a, b) => pref.indexOf(a.qualityLabel) - pref.indexOf(b.qualityLabel) || (Number(a.contentLength || 0) - Number(b.contentLength || 0)));
+  for (const cand of videoCands) {
+    const est = Number(cand.contentLength || 0);
+    if (est && audioEst && est + audioEst > MAX_MEDIA_BYTES - 1024 * 1024) continue;
+    let vBuf = null;
+    let aBuf = null;
+    try {
+      vBuf = await streamToBuffer(YTDL.download(info, { format: cand }), MAX_MEDIA_BYTES);
+    } catch { /* next candidate */ }
+    if (!vBuf || !vBuf.length) continue;
+    try {
+      aBuf = await streamToBuffer(YTDL.download(info, { format: audio }), MAX_MEDIA_BYTES);
+    } catch { /* next candidate */ }
+    if (!aBuf || !aBuf.length) continue;
+    const muxed = await muxVideoAudioAsync(vBuf, aBuf);
+    if (muxed && muxed.length && muxed.length <= MAX_MEDIA_BYTES) {
+      return { kind: 'video', buffer: muxed, mimetype: 'video/mp4', ext: '.mp4' };
+    }
+  }
+  return null;
+}
+
+// .play = audio, .playv/.video = video, .song = audio.
+// Search real hai (no-key YouTube scrape); media pehle configured
+// downloader API se (agar set ho), phir built-in YouTube downloader se.
+// Dono fail ho to imaandari se asal YouTube link wala jawab — kabhi
+// fake download nahi. "API nahi lagi" wala jawab ab nahi hai — built-in
+// downloader hamesha try hota hai.
+// Media ki caption me hamesha channel link hota hai (shared-via-channel).
+async function playMedia(ctx, wantVideo) {
+  const { sock, msg, rawArgs, env } = ctx;
+  const replyJid = msg.key.remoteJid;
+  if (!rawArgs) {
+    return wantVideo
+      ? 'Video ka naam bhi likhein: .playv atif aslam pehli nazar'
+      : 'Gaane ka naam bhi likhein: .play atif aslam pehli nazar';
+  }
+  const found = await searchYouTube(rawArgs);
+  if (!found) {
+    return `YouTube par "${rawArgs}" nahi mila (search nahi ho saka). Naam dobara likh kar try karein.`;
+  }
+  const failReply =
+    `🎵 *${found.title}*\n${found.url}\n\n` +
+    `Download nahi ho saka (YouTube ne block kiya ya file 16 MB se badi hai). Upar wala YouTube link asal hai — us par ja kar sun/dekh sakte hain.`;
+
+  // 1) Downloader API (agar owner ne set ki ho) — pehle try karein.
+  const api = (env.DOWNLOADER_API_URL || '').trim();
+  if (api) {
+    const urls = await callDownloaderApi(api, found.url);
+    const mediaUrl = wantVideo ? (urls?.videoUrl || urls?.anyUrl) : (urls?.audioUrl || urls?.anyUrl);
+    if (mediaUrl) {
+      const buf = await fetchMediaBuffer(mediaUrl, 16 * 1024 * 1024);
+      if (buf) {
+        try {
+          if (wantVideo) {
+            await sock.sendMessage(
+              replyJid,
+              { video: buf, caption: mediaCaption(`🎬 ${found.title}`, found.url), mimetype: 'video/mp4' },
+              { quoted: msg }
+            );
+          } else {
+            await sock.sendMessage(
+              replyJid,
+              {
+                audio: buf,
+                mimetype: 'audio/mpeg',
+                fileName: found.title.slice(0, 60) + '.mp3',
+                // Audio messages WhatsApp par caption dikhate nahi, lekin
+                // caption payload me hoti hai aur uske baad wala text reply
+                // (index.js channel footer lagata hai) link ke saath aata hai.
+                caption: mediaCaption(`🎵 ${found.title}`, found.url),
+              },
+              { quoted: msg }
+            );
+          }
+          return `🎵 *${found.title}* — bhej diya!`;
+        } catch (err) {
+          console.error('[play] send failed:', err.message);
+          return failReply;
+        }
+      }
+    }
+    // API se media nahi mila — built-in downloader try karein (neeche).
+  }
+
+  // 2) Built-in YouTube downloader — koi API nahi chahiye.
+  const media = await downloadYouTube(found.url, wantVideo);
+  if (!media) return failReply;
+  try {
+    if (media.kind === 'video') {
+      await sock.sendMessage(
+        replyJid,
+        { video: media.buffer, caption: mediaCaption(`🎬 ${found.title}`, found.url), mimetype: 'video/mp4' },
+        { quoted: msg }
+      );
+    } else {
+      await sock.sendMessage(
+        replyJid,
+        {
+          audio: media.buffer,
+          mimetype: media.mimetype || 'audio/mpeg',
+          fileName: found.title.slice(0, 60) + (media.ext || '.mp3'),
+          // Audio messages WhatsApp par caption dikhate nahi, lekin
+          // caption payload me hoti hai aur uske baad wala text reply
+          // (index.js channel footer lagata hai) link ke saath aata hai.
+          caption: mediaCaption(`🎵 ${found.title}`, found.url),
+        },
+        { quoted: msg }
+      );
+    }
+    return `🎵 *${found.title}* — bhej diya!`;
+  } catch (err) {
+    console.error('[play] send failed:', err.message);
+    return failReply;
+  }
+}
+
+// ---------- audio effects (ffmpeg-static, bundled binary) ----------
+
+let FFMPEG = null;
+try {
+  FFMPEG = require('ffmpeg-static');
+} catch {
+  FFMPEG = null; // package nahi laga to effects imaandari se "not available" kehte hain
+}
+
+const AUDIO_FILTERS = {
+  bass: 'bass=g=12',
+  slow: 'atempo=0.5',
+  fast: 'atempo=2.0',
+  nightcore: 'atempo=1.25,asetrate=44100*1.25',
+  robot: 'vibrato=f=6:d=0.5,atempo=0.9',
+  chipmunk: 'asetrate=44100*1.6,aresample=44100',
+  reverse: 'areverse',
+  deep: 'asetrate=44100*0.7,aresample=44100',
+  smooth: 'lowpass=f=3000,atempo=0.95',
+};
+
+function runFfmpeg(args) {
+  return new Promise((resolve) => {
+    const p = spawn(FFMPEG, args);
+    let err = '';
+    p.stderr.on('data', (d) => { err += d.toString(); });
+    p.on('error', () => resolve(false));
+    p.on('close', (code) => resolve(code === 0));
+  });
+}
+
+// Replied/direct audio nikaalna — wrapper message jo downloadMedia ko de sakein.
+function getAudioSource(msg) {
+  const direct = msg.message?.audioMessage;
+  if (direct) {
+    return { wrapper: { key: msg.key, message: { audioMessage: direct } }, mimetype: direct.mimetype || '' };
+  }
+  const ci = msg.message?.extendedTextMessage?.contextInfo;
+  const q = ci?.quotedMessage;
+  if (q?.audioMessage) {
+    return {
+      wrapper: {
+        key: { remoteJid: msg.key.remoteJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
+        message: { audioMessage: q.audioMessage },
+      },
+      mimetype: q.audioMessage.mimetype || '',
+    };
+  }
+  return null;
+}
+
+function extFromMimetype(mime) {
+  if (!mime) return '.ogg';
+  if (mime.includes('ogg') || mime.includes('opus')) return '.ogg';
+  if (mime.includes('mp4') || mime.includes('m4a')) return '.m4a';
+  if (mime.includes('mpeg') || mime.includes('mp3')) return '.mp3';
+  if (mime.includes('wav')) return '.wav';
+  return '.ogg';
+}
+
+// Audio effect lagana: input buffer -> ffmpeg -> output buffer (mp3).
+async function applyAudioEffect(inputBuf, inExt, filter) {
+  if (!FFMPEG) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nzmd-'));
+  const inFile = path.join(dir, 'in' + inExt);
+  const outFile = path.join(dir, 'out.mp3');
+  try {
+    fs.writeFileSync(inFile, inputBuf);
+    const ok = await runFfmpeg(['-i', inFile, '-af', filter, '-y', outFile]);
+    if (!ok || !fs.existsSync(outFile)) return null;
+    return fs.readFileSync(outFile);
+  } catch {
+    return null;
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+// Audio ko convert karna (toptt = opus ogg voice note, tomp3 = mp3).
+async function convertAudio(inputBuf, inExt, toExt) {
+  if (!FFMPEG) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nzmd-'));
+  const inFile = path.join(dir, 'in' + inExt);
+  const outFile = path.join(dir, 'out' + toExt);
+  try {
+    fs.writeFileSync(inFile, inputBuf);
+    const args = toExt === '.ogg'
+      ? ['-i', inFile, '-c:a', 'libopus', '-y', outFile]
+      : ['-i', inFile, '-y', outFile];
+    const ok = await runFfmpeg(args);
+    if (!ok || !fs.existsSync(outFile)) return null;
+    return fs.readFileSync(outFile);
+  } catch {
+    return null;
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+// ---------- .tourl helpers ----------
+
+function mimeToExt(mime) {
+  if (!mime) return '.bin';
+  if (mime.includes('jpeg') || mime.includes('jpg')) return '.jpg';
+  if (mime.includes('png')) return '.png';
+  if (mime.includes('webp')) return '.webp';
+  if (mime.includes('mp4')) return '.mp4';
+  if (mime.includes('ogg') || mime.includes('opus')) return '.ogg';
+  if (mime.includes('mpeg') || mime.includes('mp3')) return '.mp3';
+  if (mime.includes('pdf')) return '.pdf';
+  return '.bin';
+}
+
+// Replied/direct media (image/video/audio/document) nikaalna.
+function getMediaSource(msg) {
+  const m = msg.message || {};
+  const direct = m.imageMessage || m.videoMessage || m.audioMessage || m.documentMessage;
+  if (direct) {
+    const key = Object.keys(m).find((k) => k.endsWith('Message'));
+    return { wrapper: { key: msg.key, message: { [key]: direct } }, mimetype: direct.mimetype || '', caption: direct.caption || '' };
+  }
+  const ci = m.extendedTextMessage?.contextInfo;
+  const q = ci?.quotedMessage;
+  if (q) {
+    const key = Object.keys(q).find((k) => k.endsWith('Message'));
+    const inner = key ? q[key] : null;
+    if (inner && (key.includes('image') || key.includes('video') || key.includes('audio') || key.includes('document'))) {
+      return {
+        wrapper: {
+          key: { remoteJid: msg.key.remoteJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
+          message: { [key]: inner },
+        },
+        mimetype: inner.mimetype || '',
+        caption: inner.caption || '',
+      };
+    }
+  }
+  return null;
+}
+
+// Free no-key upload: pehle catbox, phir tmpfiles.org. Dono fail ho to
+// imaandari se error — kabhi fake link nahi.
+async function uploadToUrl(buf, filename, mime) {
+  const form = () => {
+    const fd = new FormData();
+    return fd;
+  };
+  // catbox.moe
+  try {
+    const fd = form();
+    fd.append('reqtype', 'fileupload');
+    fd.append('fileToUpload', new Blob([buf], { type: mime || 'application/octet-stream' }), filename);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const res = await fetch('https://catbox.moe/user/api.php', { method: 'POST', body: fd, signal: ctrl.signal });
+      const text = (await res.text()).trim();
+      if (res.ok && text.startsWith('http')) return text;
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch { /* fallback */ }
+  // tmpfiles.org (is VM se verify hua: real link milta hai)
+  try {
+    const fd = form();
+    fd.append('file', new Blob([buf], { type: mime || 'application/octet-stream' }), filename);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const res = await fetch('https://tmpfiles.org/api/v1/upload', { method: 'POST', body: fd, signal: ctrl.signal });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.data?.url && String(data.data.url).startsWith('http')) return String(data.data.url);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch { /* honest failure below */ }
+  return null;
+}
+
+// ---------- weather (wttr.in — free, no key) ----------
+
+async function fetchWeather(city) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  try {
+    const res = await fetch('https://wttr.in/' + encodeURIComponent(city) + '?format=j1', { signal: ctrl.signal });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const cur = data?.current_condition?.[0];
+    if (!cur) return null;
+    const area = data?.nearest_area?.[0];
+    const place = [area?.areaName?.[0]?.value, area?.country?.[0]?.value].filter(Boolean).join(', ') || city;
+    return {
+      place,
+      tempC: cur.temp_C,
+      feelsC: cur.FeelsLikeC,
+      desc: cur.weatherDesc?.[0]?.value || '',
+      humidity: cur.humidity,
+      wind: cur.windspeedKmph,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---------- download-by-link commands (API contract wahi, .play wala) ----------
+
+async function downloadByLink(ctx, link, kind) {
+  const { sock, msg, env } = ctx;
+  const replyJid = msg.key.remoteJid;
+  if (!link || !isUrl(link)) {
+    return `Sahi link dein: .${kind} https://...`;
+  }
+  const api = (env.DOWNLOADER_API_URL || '').trim();
+  if (!api) {
+    return (
+      `${kind} download ke liye downloader API chahiye — owner ne abhi koi downloader API nahi lagayi. ` +
+      `Railway me env var DOWNLOADER_API_URL set karte hi ye command kaam karegi.`
+    );
+  }
+  const urls = await callDownloaderApi(api, link);
+  const mediaUrl = urls?.videoUrl || urls?.audioUrl || urls?.anyUrl;
+  if (!mediaUrl) {
+    return `Downloader API se is link ka media nahi mila. Link dobara check karke try karein.`;
+  }
+  const buf = await fetchMediaBuffer(mediaUrl, 16 * 1024 * 1024);
+  if (!buf) return `Media download nahi ho saka (file badi ya link kharab).`;
+  try {
+    if (urls.videoUrl) {
+      await sock.sendMessage(replyJid, { video: buf, caption: mediaCaption(`🎬 ${kind} download`, link), mimetype: 'video/mp4' }, { quoted: msg });
+    } else if (urls.audioUrl) {
+      await sock.sendMessage(replyJid, { audio: buf, mimetype: 'audio/mpeg', fileName: `${kind}.mp3`, caption: mediaCaption(`🎵 ${kind} download`, link) }, { quoted: msg });
+    } else {
+      await sock.sendMessage(replyJid, { document: buf, fileName: `${kind}-download`, mimetype: 'application/octet-stream', caption: mediaCaption(`📥 ${kind} download`, link) }, { quoted: msg });
+    }
+    return `📥 ${kind} download — bhej diya!`;
+  } catch (err) {
+    console.error('[downloadByLink] send failed:', err.message);
+    return `Media bhejte waqt error aaya.`;
+  }
+}
+
 /**
  * Handle one command.
- * @param {object} ctx - { sock, msg, command, args, rawArgs, sender, isGroup, env, downloadMedia }
+ * @param {object} ctx - { sock, msg, command, args, rawArgs, sender, isGroup, env, settings, sessionNumber, startedAt, updateSettings, downloadMedia }
  * @returns {Promise<string|null>} text to send back, or null if already handled.
  */
 async function handleCommand(ctx) {
   const { sock, msg, command, args, rawArgs, sender, env } = ctx;
   const replyJid = msg.key.remoteJid;
 
+  // --- settings toggle helper (owner only) ---
+  function toggleSetting(key, arg) {
+    const cur = ctx.settings?.[key];
+    let next;
+    if (arg === 'on') next = true;
+    else if (arg === 'off') next = false;
+    else next = !cur;
+    const saved = ctx.updateSettings ? ctx.updateSettings({ [key]: next }) : null;
+    return saved ? saved[key] : next;
+  }
+
+  function needOwner() {
+    return isOwner(ctx) ? null : 'Ye command sirf owner use kar sakta hai.';
+  }
+
   switch (command) {
+    // ---------- MAIN ----------
     case 'menu':
     case 'help':
-    case 'list':
-      return MENU_TEXT;
+      return buildMenu(ctx);
+
+    case 'list': {
+      // Channel post wali sharing: poster + caption, phir poora boxed menu.
+      try {
+        if (fs.existsSync(POSTER_FILE)) {
+          await sock.sendMessage(
+            replyJid,
+            { image: fs.readFileSync(POSTER_FILE), caption: LIST_CAPTION },
+            { quoted: msg }
+          );
+        }
+      } catch (err) {
+        console.error('[list] poster failed:', err.message);
+      }
+      return buildMenu(ctx);
+    }
 
     case 'ping': {
       const start = Date.now();
@@ -79,12 +1186,344 @@ async function handleCommand(ctx) {
       return `Speed: ${Date.now() - start}ms\n${BOT_NAME} online hai.`;
     }
 
+    case 'ping2': {
+      const start = Date.now();
+      await sock.sendMessage(replyJid, { text: '🏓 Pong! (ping2)' }, { quoted: msg });
+      const ms = Date.now() - start;
+      return `🏓 Ping2: ${ms}ms\nUptime: ${formatUptime(Date.now() - (ctx.startedAt || Date.now()))}\n${BOT_NAME} online hai.`;
+    }
+
+    case 'uptime':
+      return `⏱️ *${BOT_NAME} uptime:*\n${formatUptime(Date.now() - (ctx.startedAt || Date.now()))}`;
+
+    case 'id':
+      return `🆔 *Chat:* ${replyJid}\n👤 *Aap:* ${sender}`;
+
     case 'owner': {
-      const owner = (env.OWNER_NUMBER || '').replace(/\D/g, '');
+      // OWNER_NUMBER env na ho to paired number hi owner hai — user ko
+      // Railway me kuch set nahi karna padta (owner order 2026-12-03).
+      const owner = (env.OWNER_NUMBER || ctx.sessionNumber || '').replace(/\D/g, '');
       if (!owner) return 'Owner ka number abhi set nahi hai.';
       return `Owner: wa.me/${owner}`;
     }
 
+    case 'pair': {
+      return (
+        `🔗 *Bot pair karne ke liye:*\n${PAIRING_URL}\n\n` +
+        `1. Link kholein, apna WhatsApp number likhein aur code banayein\n` +
+        `2. WhatsApp > Settings > Linked Devices > Link a Device > Link with phone number instead\n` +
+        `3. Code type karein — pair ho jayega, phir .menu likhein\n\n` +
+        `⚠️ Sirf TEST number se pair karein — main number kabhi na lagayein.`
+      );
+    }
+
+    // ---------- AI (ek hi backend, sirf aliases) ----------
+    case 'ai':
+    case 'gpt':
+    case 'gemini':
+    case 'chatgpt':
+    case 'deepseek':
+    case 'study': {
+      if (!rawArgs) return `Sawal bhi likhein: .${command} aap kaun hain?`;
+      // .study: study-tutor instruction — seedha, step by step, usi
+      // zubaan me jis me sawal hai; jo nahi pata, saaf keh de — guess nahi.
+      const prompt = command === 'study'
+        ? `You are a patient study tutor. Answer the question below simply and step by step, in the SAME language the question is written in (Urdu, Roman Urdu, or English). Give the correct answer with a short explanation. If you do not know the answer, say clearly that you do not know — never guess or invent facts.\n\nQuestion: ${rawArgs}`
+        : rawArgs;
+      const res = await askAI(ctx, prompt);
+      if (res.ok) return res.text;
+      if (res.reason === 'error') return 'AI se jawab nahi mila (API error). Baad me try karein.';
+      return command === 'study'
+        ? 'Study AI abhi set nahi hai — owner ne abhi koi AI key nahi lagayi. Key lagte hi .study kaam karega.'
+        : 'AI abhi set nahi hai — owner ne abhi koi AI key nahi lagayi. Key lagte hi ye command kaam karegi.';
+    }
+
+    // ---------- DOWNLOAD ----------
+    case 'play':
+    case 'song':
+      return playMedia(ctx, false);
+
+    case 'playv':
+    case 'video':
+      return playMedia(ctx, true);
+
+    case 'tiktok':
+      return downloadByLink(ctx, args[0], 'tiktok');
+
+    case 'fb':
+      return downloadByLink(ctx, args[0], 'fb');
+
+    case 'igdl':
+      return downloadByLink(ctx, args[0], 'igdl');
+
+    case 'spotify':
+      return downloadByLink(ctx, args[0], 'spotify');
+
+    case 'apk': {
+      const name = rawArgs;
+      if (!name) return 'APK ka naam bhi likhein: .apk whatsapp';
+      const api = (env.DOWNLOADER_API_URL || '').trim();
+      if (!api) {
+        return (
+          `APK download ke liye downloader API chahiye jo APK search support kare — owner ne abhi koi downloader API nahi lagayi. ` +
+          `Railway me env var DOWNLOADER_API_URL set karte hi .apk kaam karega.`
+        );
+      }
+      const playUrl = 'https://play.google.com/store/search?q=' + encodeURIComponent(name) + '&c=apps';
+      const urls = await callDownloaderApi(api, playUrl);
+      const mediaUrl = urls?.anyUrl || urls?.videoUrl || urls?.audioUrl;
+      if (!mediaUrl) {
+        return `"${name}" APK downloader API se nahi mila. Naam dobara likh kar try karein.`;
+      }
+      const buf = await fetchMediaBuffer(mediaUrl, 16 * 1024 * 1024);
+      if (!buf) return `APK download nahi ho saka (file badi ya link kharab).`;
+      try {
+        await sock.sendMessage(replyJid, { document: buf, fileName: name.replace(/\s+/g, '_').slice(0, 50) + '.apk', mimetype: 'application/vnd.android.package-archive', caption: mediaCaption(`📦 ${name} APK`, playUrl) }, { quoted: msg });
+        return `📦 *${name}* APK — bhej diya!`;
+      } catch (err) {
+        console.error('[apk] send failed:', err.message);
+        return `APK bhejte waqt error aaya.`;
+      }
+    }
+
+    case 'movie': {
+      const name = rawArgs;
+      if (!name) return 'Movie ka naam bhi likhein: .movie pathaan';
+      const found = await searchYouTube(name + ' full movie');
+      if (!found) return `"${name}" movie YouTube par nahi mili. Naam dobara likh kar try karein.`;
+      const failReply =
+        `🎬 *${found.title}*\n${found.url}\n\n` +
+        `Download nahi ho saka (YouTube ne block kiya ya file 16 MB se badi hai). Upar wala YouTube link asal hai.`;
+      const api = (env.DOWNLOADER_API_URL || '').trim();
+      if (api) {
+        const urls = await callDownloaderApi(api, found.url);
+        const mediaUrl = urls?.videoUrl || urls?.anyUrl;
+        if (mediaUrl) {
+          const buf = await fetchMediaBuffer(mediaUrl, 16 * 1024 * 1024);
+          if (buf) {
+            try {
+              await sock.sendMessage(replyJid, { video: buf, caption: mediaCaption(`🎬 ${found.title}`, found.url), mimetype: 'video/mp4' }, { quoted: msg });
+              return `🎬 *${found.title}* — bhej diya!`;
+            } catch (err) {
+              console.error('[movie] send failed:', err.message);
+              return failReply;
+            }
+          }
+        }
+      }
+      // Built-in YouTube downloader (koi API nahi chahiye).
+      const media = await downloadYouTube(found.url, true);
+      if (!media) return failReply;
+      try {
+        await sock.sendMessage(replyJid, { video: media.buffer, caption: mediaCaption(`🎬 ${found.title}`, found.url), mimetype: 'video/mp4' }, { quoted: msg });
+        return `🎬 *${found.title}* — bhej diya!`;
+      } catch (err) {
+        console.error('[movie] send failed:', err.message);
+        return failReply;
+      }
+    }
+
+    case 'download': {
+      const url = args[0];
+      if (!url || !isUrl(url)) return 'Sahi link dein: .download https://...';
+      const api = (env.DOWNLOADER_API_URL || '').trim();
+      if (api) {
+        const urls = await callDownloaderApi(api, url);
+        const mediaUrl = urls?.videoUrl || urls?.audioUrl || urls?.anyUrl;
+        if (mediaUrl) {
+          const buf = await fetchMediaBuffer(mediaUrl, 16 * 1024 * 1024);
+          if (buf) {
+            try {
+              if (urls.videoUrl) {
+                await sock.sendMessage(replyJid, { video: buf, caption: mediaCaption('📥 Download', url), mimetype: 'video/mp4' }, { quoted: msg });
+              } else if (urls.audioUrl) {
+                await sock.sendMessage(replyJid, { audio: buf, mimetype: 'audio/mpeg', fileName: 'download.mp3', caption: mediaCaption('📥 Download', url) }, { quoted: msg });
+              } else {
+                await sock.sendMessage(replyJid, { document: buf, fileName: 'download', mimetype: 'application/octet-stream', caption: mediaCaption('📥 Download', url) }, { quoted: msg });
+              }
+              return `📥 Download — bhej diya!`;
+            } catch (err) {
+              console.error('[download] send failed:', err.message);
+              return `Media bhejte waqt error aaya.`;
+            }
+          }
+        }
+      }
+      // YouTube link ho to built-in downloader try karein (koi API nahi chahiye).
+      if (/youtu\.?be/.test(url)) {
+        const media = await downloadYouTube(url, true);
+        if (media) {
+          try {
+            await sock.sendMessage(replyJid, { video: media.buffer, caption: mediaCaption('📥 Download', url), mimetype: 'video/mp4' }, { quoted: msg });
+            return `📥 Download — bhej diya!`;
+          } catch (err) {
+            console.error('[download] send failed:', err.message);
+            return `Media bhejte waqt error aaya.`;
+          }
+        }
+        return `Download nahi ho saka (YouTube ne block kiya ya file 16 MB se badi hai). Link asal hai: ${url}`;
+      }
+      return `Downloader API se is link ka media nahi mila. Link dobara check karke try karein.`;
+    }
+
+    // ---------- AUDIO EFFECTS ----------
+    case 'bass':
+    case 'slow':
+    case 'fast':
+    case 'nightcore':
+    case 'robot':
+    case 'chipmunk':
+    case 'reverse':
+    case 'deep':
+    case 'smooth': {
+      if (!FFMPEG) {
+        return 'Audio effects is server par available nahi hain (ffmpeg nahi laga). Owner se kaho — Railway par ffmpeg-static package lagte hi ye command chalegi.';
+      }
+      const src = getAudioSource(msg);
+      if (!src) {
+        return `Audio effect ke liye kisi audio/voice note par reply karke .${command} likhein.`;
+      }
+      let inputBuf;
+      try {
+        inputBuf = await ctx.downloadMedia(src.wrapper);
+      } catch (err) {
+        console.error('[audiofx] download failed:', err.message);
+      }
+      if (!inputBuf || !inputBuf.length || inputBuf.length > 16 * 1024 * 1024) {
+        return 'Audio download nahi ho saka (file badi ya kharab). Dobara try karein.';
+      }
+      const out = await applyAudioEffect(inputBuf, extFromMimetype(src.mimetype), AUDIO_FILTERS[command]);
+      if (!out) return 'Audio effect lagate waqt error aaya. Dobara try karein.';
+      try {
+        await sock.sendMessage(replyJid, { audio: out, mimetype: 'audio/mpeg', fileName: `${command}.mp3`, caption: mediaCaption(`🎧 ${command} effect`, '') }, { quoted: msg });
+        return `🎧 *${command}* effect — bhej diya!`;
+      } catch (err) {
+        console.error('[audiofx] send failed:', err.message);
+        return 'Audio bhejte waqt error aaya.';
+      }
+    }
+
+    case 'toptt':
+    case 'tomp3': {
+      if (!FFMPEG) {
+        return 'Audio convert is server par available nahi hai (ffmpeg nahi laga). Owner se kaho — Railway par ffmpeg-static package lagte hi ye command chalegi.';
+      }
+      const src = getAudioSource(msg);
+      if (!src) {
+        return `Convert ke liye kisi audio/voice note par reply karke .${command} likhein.`;
+      }
+      let inputBuf;
+      try {
+        inputBuf = await ctx.downloadMedia(src.wrapper);
+      } catch (err) {
+        console.error('[audioconv] download failed:', err.message);
+      }
+      if (!inputBuf || !inputBuf.length || inputBuf.length > 16 * 1024 * 1024) {
+        return 'Audio download nahi ho saka (file badi ya kharab). Dobara try karein.';
+      }
+      if (command === 'toptt') {
+        const out = await convertAudio(inputBuf, extFromMimetype(src.mimetype), '.ogg');
+        if (!out) return 'Voice note banate waqt error aaya. Dobara try karein.';
+        try {
+          await sock.sendMessage(replyJid, { audio: out, mimetype: 'audio/ogg; codecs=opus', ptt: true }, { quoted: msg });
+          return '🎙️ Voice note — bhej diya!';
+        } catch (err) {
+          console.error('[toptt] send failed:', err.message);
+          return 'Voice note bhejte waqt error aaya.';
+        }
+      }
+      const out = await convertAudio(inputBuf, extFromMimetype(src.mimetype), '.mp3');
+      if (!out) return 'MP3 banate waqt error aaya. Dobara try karein.';
+      try {
+        await sock.sendMessage(replyJid, { audio: out, mimetype: 'audio/mpeg', fileName: 'audio.mp3', caption: mediaCaption('🎵 MP3 audio', '') }, { quoted: msg });
+        return '🎵 MP3 — bhej diya!';
+      } catch (err) {
+        console.error('[tomp3] send failed:', err.message);
+        return 'MP3 bhejte waqt error aaya.';
+      }
+    }
+
+    // ---------- GAMES (in-memory, ek game per chat) ----------
+    case 'tictactoe': {
+      const arg = (args[0] || '').toLowerCase();
+      const key = replyJid;
+      if (arg === 'stop') {
+        if (!games.has(key)) return 'Abhi koi tic-tac-toe game nahi chal raha. Shuru karein: .tictactoe';
+        games.delete(key);
+        return '🎮 Game khatam kar diya gaya.';
+      }
+      let game = games.get(key);
+      if (!game || game.type !== 'tictactoe') {
+        game = { type: 'tictactoe', board: Array(9).fill('') };
+        games.set(key, game);
+        return (
+          `🎮 *Tic-Tac-Toe* — aap *X* hain, bot *O* hai.\n\n${renderBoard(game.board)}\n\n` +
+          `Apni chaal likhein: .tictactoe 5`
+        );
+      }
+      const cell = Number(arg);
+      if (!arg || Number.isNaN(cell) || cell < 1 || cell > 9) {
+        return `Chaal ke liye number likhein (1-9): .tictactoe 5\n\n${renderBoard(game.board)}`;
+      }
+      const idx = cell - 1;
+      if (game.board[idx]) return `Ye khana (${cell}) pehle se bhara hai — koi aur number try karein.\n\n${renderBoard(game.board)}`;
+      game.board[idx] = 'X';
+      let winner = boardWinner(game.board);
+      if (winner) {
+        games.delete(key);
+        return winner === 'draw'
+          ? `🤝 *Draw!*\n\n${renderBoard(game.board)}`
+          : `🎉 *Aap jeet gaye!*\n\n${renderBoard(game.board)}`;
+      }
+      const botIdx = botMove(game.board);
+      game.board[botIdx] = 'O';
+      winner = boardWinner(game.board);
+      if (winner) {
+        games.delete(key);
+        return winner === 'draw'
+          ? `🤝 *Draw!*\n\n${renderBoard(game.board)}`
+          : `🤖 *Bot jeet gaya!*\n\n${renderBoard(game.board)}\n\nDobara khelein: .tictactoe`;
+      }
+      return `🎮 *Tic-Tac-Toe*\n\n${renderBoard(game.board)}\n\nApni chaal: .tictactoe <1-9>`;
+    }
+
+    case 'quiz': {
+      const arg = (args[0] || '').toLowerCase();
+      const key = replyJid;
+      if (arg === 'stop') {
+        if (!games.has(key)) return 'Abhi koi quiz nahi chal raha. Shuru karein: .quiz';
+        const g = games.get(key);
+        games.delete(key);
+        return `🏆 Quiz khatam — score tha ${g.score}/${g.asked}. Dobara: .quiz`;
+      }
+      let game = games.get(key);
+      if (!game || game.type !== 'quiz') {
+        const pool = [...QUIZ_POOL].sort(() => Math.random() - 0.5).slice(0, 5);
+        game = { type: 'quiz', questions: pool, idx: 0, score: 0, asked: 0 };
+        games.set(key, game);
+        return quizQuestionText(game);
+      }
+      if (!arg) return quizQuestionText(game);
+      const letter = arg.toUpperCase();
+      const choice = ['A', 'B', 'C', 'D'].indexOf(letter);
+      if (choice < 0) return 'Jawab A, B, C ya D me likhein: .quiz A';
+      const q = game.questions[game.idx];
+      const correct = choice === q.a;
+      if (correct) game.score++;
+      game.asked++;
+      let out = correct
+        ? `✅ *Sahi jawab!*`
+        : `❌ *Ghalat!* Sahi jawab: ${'ABCD'[q.a]}) ${q.opts[q.a]}`;
+      game.idx++;
+      if (game.idx >= game.questions.length) {
+        games.delete(key);
+        out += `\n\n🏆 *Quiz khatam! Score: ${game.score}/5*`;
+        return out;
+      }
+      return out + '\n\n' + quizQuestionText(game);
+    }
+
+    // ---------- UTILITY ----------
     case 'sticker': {
       const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
       const directImage = msg.message?.imageMessage;
@@ -95,8 +1534,17 @@ async function handleCommand(ctx) {
         return 'Sticker ke liye kisi photo ya chhoti video par reply karke .sticker likhein.';
       }
       try {
-        // Download the quoted/direct media through Baileys.
-        const buffer = await ctx.downloadMedia(msg);
+        // Quoted media ho to uska wrapper banayein, warna apna message.
+        let source = msg;
+        if (target && (target.imageMessage || target.videoMessage)) {
+          const ci = msg.message.extendedTextMessage.contextInfo;
+          const key = target.imageMessage ? 'imageMessage' : 'videoMessage';
+          source = {
+            key: { remoteJid: replyJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
+            message: { [key]: target[key] },
+          };
+        }
+        const buffer = await ctx.downloadMedia(source);
         if (!buffer) return 'Media download nahi ho saka. Dobara try karein.';
         const isVideo = Boolean(directVideo || target?.videoMessage);
         await sock.sendMessage(
@@ -104,8 +1552,8 @@ async function handleCommand(ctx) {
           isVideo ? { video: buffer, asSticker: true } : { image: buffer, asSticker: true },
           { quoted: msg }
         );
-        // Caption text wapas bhejte hain taake index.js us par bhi
-        // channel link laga sake (sticker ke saath text reply bhi aaye).
+        // Sticker par caption nahi lagti (WhatsApp ki limit) — channel
+        // link uske foran baad wale text reply ke saath jata hai.
         return 'Sticker bhej diya! 🎨';
       } catch (err) {
         console.error('[sticker] failed:', err.message);
@@ -113,20 +1561,206 @@ async function handleCommand(ctx) {
       }
     }
 
+    case 'tourl': {
+      const src = getMediaSource(msg);
+      if (!src) {
+        return 'Link ke liye kisi photo, video, audio ya file par reply karke .tourl likhein.';
+      }
+      let buf;
+      try {
+        buf = await ctx.downloadMedia(src.wrapper);
+      } catch (err) {
+        console.error('[tourl] download failed:', err.message);
+      }
+      if (!buf || !buf.length || buf.length > 16 * 1024 * 1024) {
+        return 'Media download nahi ho saka (file badi ya kharab). Dobara try karein.';
+      }
+      const ext = mimeToExt(src.mimetype);
+      const url = await uploadToUrl(buf, 'nawab-zada-md' + ext, src.mimetype);
+      if (!url) {
+        return 'Upload nahi ho saka — upload service (catbox/tmpfiles) abhi reachable nahi hai. Baad me dobara try karein.';
+      }
+      return `🔗 *Media link:*\n${url}`;
+    }
+
+    case 'weather': {
+      const city = rawArgs;
+      if (!city) return 'Sheher ka naam bhi likhein: .weather Lahore';
+      const w = await fetchWeather(city);
+      if (!w) {
+        return `"${city}" ka mausam nahi mil saka — weather service abhi reachable nahi hai. Baad me dobara try karein.`;
+      }
+      return (
+        `🌤️ *Mausam — ${w.place}*\n` +
+        `🌡️ ${w.tempC}°C (mehsoos ${w.feelsC}°C)\n` +
+        `☁️ ${w.desc}\n` +
+        `💧 Humidity: ${w.humidity}%\n` +
+        `💨 Hawa: ${w.wind} km/h`
+      );
+    }
+
+    case 'rmbg':
+      return 'Background remove ke liye API key chahiye (remove.bg) — owner ne abhi koi key nahi lagayi. Key lagte hi .rmbg kaam karega.';
+
+    // ---------- DAILY (free, koi key nahi) ----------
+    case 'quran': {
+      const arg = (args[0] || '').toLowerCase();
+      if (!arg || arg === 'random') {
+        const ayah = await quranRandomAyah();
+        if (!ayah) return 'Quran API abhi reachable nahi hai — thodi der baad dobara try karein.';
+        let out = `📖 *Quran — ${ayah.ref}*\n\n${ayah.arabic}`;
+        if (ayah.urdu) out += `\n\n🇵🇰 *Tarjuma (Urdu):*\n${ayah.urdu}`;
+        if (ayah.english) out += `\n\n🇬🇧 *Translation (English):*\n${ayah.english}`;
+        return out;
+      }
+      const n = Number(arg);
+      if (!Number.isInteger(n) || n < 1 || n > 114) {
+        return 'Surah number 1-114 likhein: .quran 36\nYa random ayah ke liye: .quran random';
+      }
+      const s = await quranSurah(n);
+      if (!s) return 'Quran API abhi reachable nahi hai — thodi der baad dobara try karein.';
+      const show = s.ayahs.length <= 15 ? s.ayahs : s.ayahs.slice(0, 5);
+      let out = `📖 *Surah ${s.englishName}* (${s.name})\n${s.translation} • ${s.total} ayahs • ${s.revelation}\n`;
+      for (const a of show) {
+        out += `\n*${a.n}.* ${a.arabic}`;
+        if (a.urdu) out += `\n   ${a.urdu}`;
+      }
+      if (s.ayahs.length > 15) out += `\n\n…(poori surah lambi hai — pehli 5 ayahs dikhayi gayi hain)`;
+      return out;
+    }
+
+    case 'hadith': {
+      const h = HADITHS[Math.floor(Math.random() * HADITHS.length)];
+      return `📜 *Hadith:*\n\n"${h.text}"\n\n— ${h.source}`;
+    }
+
+    case 'translate': {
+      const lang = (args[0] || '').toLowerCase();
+      const text = rawArgs.slice((args[0] || '').length).trim();
+      if (!lang || !text) return 'Tareeqa: .translate ur hello\nLanguages: ur, en, ar, hi, pa, ps, fr, de, es, tr';
+      if (!LANG_NAMES[lang]) return `Ye language support nahi hai: ${lang}\nLanguages: ur, en, ar, hi, pa, ps, fr, de, es, tr`;
+      const out = await translateText(text, lang);
+      if (!out) return 'Translate service abhi reachable nahi hai — thodi der baad dobara try karein.';
+      return `🌐 *Tarjuma (${LANG_NAMES[lang]}):*\n${out}`;
+    }
+
+    case 'news': {
+      const items = await fetchNews();
+      if (!items) return 'News feed abhi reachable nahi hai — thodi der baad dobara try karein.';
+      let out = `📰 *Top Headlines (BBC News):*\n`;
+      items.forEach((it, i) => { out += `\n${i + 1}. ${it.title}\n   ${it.link}`; });
+      return out;
+    }
+
+    // ---------- GROUP (admin only) ----------
+    case 'kick':
+    case 'promote':
+    case 'demote':
+    case 'add':
+    case 'invite':
+    case 'close':
+    case 'open':
+    case 'hidetag':
+    case 'tagadmins':
+    case 'leave':
+    case 'out': {
+      if (!ctx.isGroup) return 'Ye command sirf group me chalti hai.';
+      const meta = await groupMeta(sock, replyJid);
+      if (!meta) return 'Group ki info nahi mil saki. Dobara try karein.';
+      if (!partIsAdmin(meta, sender)) return 'Sirf group admin ye command use kar sakta hai.';
+      if (command === 'leave' || command === 'out') {
+        try {
+          await sock.sendMessage(replyJid, { text: 'Allah Hafiz! 👋 Bot group chhor raha hai.' }, { quoted: msg });
+          await sock.groupLeave(replyJid);
+        } catch (err) {
+          console.error('[leave] failed:', err.message);
+        }
+        return null;
+      }
+      if (command === 'invite') {
+        try {
+          const code = await sock.groupInviteCode(replyJid);
+          return `🔗 *Group invite link:*\nhttps://chat.whatsapp.com/${code}`;
+        } catch (err) {
+          console.error('[invite] failed:', err.message);
+          return 'Invite link nahi ban saka — bot ko group admin banao, phir dobara try karein.';
+        }
+      }
+      if (command === 'close' || command === 'open') {
+        try {
+          await sock.groupSettingUpdate(replyJid, command === 'close' ? 'announcement' : 'not_announcement');
+          return command === 'close'
+            ? '🔒 Group band kar diya gaya — ab sirf admin likh sakte hain.'
+            : '🔓 Group khol diya gaya — sab likh sakte hain.';
+        } catch (err) {
+          console.error('[groupsetting] failed:', err.message);
+          return 'Group setting badalte waqt error aaya — bot ko group admin banao.';
+        }
+      }
+      if (command === 'hidetag') {
+        if (!rawArgs) return 'Text bhi likhein: .hidetag Assalam-o-Alaikum sab ko';
+        const mentions = (meta.participants || []).map((p) => p.id);
+        try {
+          await sock.sendMessage(replyJid, { text: withFooter(rawArgs), mentions }, { quoted: msg });
+          return null;
+        } catch (err) {
+          console.error('[hidetag] failed:', err.message);
+          return 'Hidetag nahi bhej saka. Dobara try karein.';
+        }
+      }
+      if (command === 'tagadmins') {
+        const admins = (meta.participants || []).filter((p) => p.admin === 'admin' || p.admin === 'superadmin');
+        if (!admins.length) return 'Is group me koi admin nahi mila.';
+        const text = '👑 *Group Admins:*\n' + admins.map((p) => '@' + jidDigits(p.id)).join(' ');
+        try {
+          await sock.sendMessage(replyJid, { text: withFooter(text), mentions: admins.map((p) => p.id) }, { quoted: msg });
+          return null;
+        } catch (err) {
+          console.error('[tagadmins] failed:', err.message);
+          return 'Tag nahi bhej saka. Dobara try karein.';
+        }
+      }
+      // kick / promote / demote / add — bot ko bhi admin hona chahiye.
+      if (!botIsAdmin(meta, ctx.sessionNumber)) {
+        return 'Pehle bot ko group admin banao — tab ye command chalegi.';
+      }
+      if (command === 'add') {
+        const target = resolveTarget(ctx);
+        if (!target) return 'Number bhi likhein: .add 923001234567';
+        try {
+          const res = await sock.groupParticipantsUpdate(replyJid, [target], 'add');
+          const status = res?.[0]?.status;
+          return status === '200' ? '✅ Member add kar diya gaya.' : 'Member add nahi ho saka (shayad usne privacy on ki hui hai — invite link bhej dein).';
+        } catch (err) {
+          console.error('[add] failed:', err.message);
+          return 'Member add nahi ho saka. Dobara try karein.';
+        }
+      }
+      const target = resolveTarget(ctx);
+      if (!target) {
+        return `Kis ko? Kisi ke message par reply karke, ya tag karke, ya number likh kar likhein: .${command} @user`;
+      }
+      const action = command === 'kick' ? 'remove' : command;
+      try {
+        await sock.groupParticipantsUpdate(replyJid, [target], action);
+        const label = command === 'kick' ? 'nikaal diya gaya' : command === 'promote' ? 'admin bana diya gaya' : 'admin se hata diya gaya';
+        return `✅ @${jidDigits(target)} ko ${label}.`;
+      } catch (err) {
+        console.error(`[${command}] failed:`, err.message);
+        return 'Ye kaam nahi ho saka — bot ko group admin banao aur dobara try karein.';
+      }
+    }
+
     case 'tagall': {
       if (!ctx.isGroup) return 'Ye command sirf group me chalti hai.';
       try {
         const meta = await sock.groupMetadata(replyJid);
-        const me = meta.participants.find(
-          (p) => p.id === sender || p.id.split('@')[0] === sender.split('@')[0]
-        );
-        const isAdmin = me && (me.admin === 'admin' || me.admin === 'superadmin');
-        if (!isAdmin) return 'Sirf group admin .tagall use kar sakta hai.';
+        if (!partIsAdmin(meta, sender)) return 'Sirf group admin .tagall use kar sakta hai.';
         const mentions = meta.participants.map((p) => p.id);
         const tagText =
           `📢 *${BOT_NAME}* — sab ko tag:\n` +
           mentions.map((id) => '@' + id.split('@')[0]).join(' ');
-        await sock.sendMessage(replyJid, { text: tagText + CHANNEL_FOOTER, mentions }, { quoted: msg });
+        await sock.sendMessage(replyJid, { text: withFooter(tagText), mentions }, { quoted: msg });
         return null; // already sent (with channel link)
       } catch (err) {
         console.error('[tagall] failed:', err.message);
@@ -134,37 +1768,159 @@ async function handleCommand(ctx) {
       }
     }
 
-    case 'ai': {
-      if (!rawArgs) return 'Sawal bhi likhein: .ai aap kaun hain?';
-      if (!env.AI_API_KEY || !env.AI_API_URL) {
-        return 'AI abhi set nahi hai — owner ne abhi koi AI key nahi lagayi. Key lagte hi .ai kaam karega.';
-      }
-      try {
-        const res = await fetch(env.AI_API_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${env.AI_API_KEY}`,
-          },
-          body: JSON.stringify({ model: env.AI_MODEL || 'default', prompt: rawArgs }),
-        });
-        if (!res.ok) return `AI se jawab nahi mila (HTTP ${res.status}). Baad me try karein.`;
-        const data = await res.json();
-        const text = data.reply || data.text || data.answer || data.choices?.[0]?.message?.content || '';
-        return text ? String(text).slice(0, 3000) : 'AI ne khaali jawab diya.';
-      } catch (err) {
-        console.error('[ai] failed:', err.message);
-        return 'AI se connect nahi ho saka. Baad me try karein.';
-      }
+    // ---------- SETTINGS (owner only) ----------
+    case 'welcome':
+    case 'goodbye':
+    case 'autoread':
+    case 'autoreact':
+    case 'antidelete':
+    case 'antiviewonce':
+    case 'statusview':
+    case 'aiautoreply':
+    case 'antilink':
+    case 'antibadword':
+    case 'anticall': {
+      const err = needOwner();
+      if (err) return err;
+      const keyMap = {
+        welcome: 'groupWelcome',
+        goodbye: 'groupGoodbye',
+        autoread: 'autoRead',
+        autoreact: 'autoEmoji',
+        antidelete: 'antiDelete',
+        antiviewonce: 'antiViewOnce',
+        statusview: 'autoStatus',
+        aiautoreply: 'aiAutoReply',
+        antilink: 'antiLink',
+        antibadword: 'antiBadword',
+        anticall: 'antiCall',
+      };
+      const key = keyMap[command];
+      const arg = (args[0] || '').toLowerCase();
+      const val = toggleSetting(key, arg === 'on' ? 'on' : arg === 'off' ? 'off' : undefined);
+      return `⚙️ *${command}* ab ${val ? 'ON ✅' : 'OFF ❌'} hai.`;
     }
 
-    case 'download': {
-      const url = args[0];
-      if (!url || !isUrl(url)) return 'Sahi link dein: .download https://...';
-      if (!env.DOWNLOADER_API_URL) {
-        return 'Downloader abhi set nahi hai — owner ne abhi koi downloader API nahi lagayi. Lagte hi .download kaam karega.';
+    case 'setwelcome':
+    case 'setgoodbye': {
+      const err = needOwner();
+      if (err) return err;
+      const key = command === 'setwelcome' ? 'welcomeText' : 'goodbyeText';
+      if (!rawArgs) {
+        const cur = ctx.settings?.[key] || '';
+        return cur ? `Abhi ka message:\n${cur}` : `Abhi koi custom message set nahi hai. Likhein: .${command} Welcome {user}!`;
       }
-      return 'Downloader API lagi hui hai, magar is version me download abhi test nahi hua. Owner se confirm karke dobara try karein.';
+      ctx.updateSettings && ctx.updateSettings({ [key]: rawArgs.slice(0, 500) });
+      return `✅ ${command === 'setwelcome' ? 'Welcome' : 'Goodbye'} message save ho gaya:\n${rawArgs.slice(0, 500)}`;
+    }
+
+    case 'setstatusreply': {
+      const err = needOwner();
+      if (err) return err;
+      // Khaali likhna = clear (ya .setstatusreply clear).
+      if (!rawArgs || rawArgs.toLowerCase() === 'clear' || rawArgs.toLowerCase() === 'off') {
+        ctx.updateSettings && ctx.updateSettings({ statusReply: '' });
+        return '✅ Status reply clear kar diya gaya — ab status par koi jawab nahi jayega.';
+      }
+      ctx.updateSettings && ctx.updateSettings({ statusReply: rawArgs.slice(0, 500) });
+      return `✅ Status reply save ho gaya (Auto Status Seen ON ho to har status par yehi jayega):\n${rawArgs.slice(0, 500)}`;
+    }
+
+    case 'mode': {
+      const err = needOwner();
+      if (err) return err;
+      const arg = (args[0] || '').toLowerCase();
+      if (arg === 'public' || arg === 'self') {
+        ctx.updateSettings && ctx.updateSettings({ mode: arg });
+        return `⚙️ Bot mode ab *${arg}* hai.${arg === 'self' ? ' Ab sirf owner commands use kar sakta hai.' : ''}`;
+      }
+      return `⚙️ Abhi ka mode: *${ctx.settings?.mode || 'public'}*\nBadalne ke liye: .mode public ya .mode self`;
+    }
+
+    case 'settings': {
+      const err = needOwner();
+      if (err) return err;
+      const s = ctx.settings || {};
+      const onOff = (v) => (v ? 'ON ✅' : 'OFF ❌');
+      const lines = [
+        `⚙️ *${BOT_NAME} — Settings*`,
+        ``,
+        `📢 Channel link: ${onOff(s.channelLink)} (hamesha ON — lock)`,
+        `🎙️ Voice note: ${onOff(s.voice)}`,
+        `🤖 Auto-reply: ${onOff(s.autoReply)}`,
+        `🤖 AI auto-reply: ${onOff(s.aiAutoReply)}`,
+        `🔑 AI key: ${s.aiApiKey ? 'set ✅' : 'nahi lagi ❌'}`,
+        `👀 Auto-status: ${onOff(s.autoStatus)}`,
+        `💬 Status reply: ${s.statusReply ? s.statusReply.slice(0, 60) : '— (khaali)'}`,
+        `❤️ Auto-emoji: ${onOff(s.autoEmoji)}`,
+        `👋 Welcome: ${onOff(s.groupWelcome)}`,
+        `👋 Goodbye: ${onOff(s.groupGoodbye)}`,
+        `🗑️ Anti-delete: ${onOff(s.antiDelete)}`,
+        `👁️ Anti-viewonce: ${onOff(s.antiViewOnce)}`,
+        `🔗 Anti-link: ${onOff(s.antiLink)}`,
+        `🤬 Anti-badword: ${onOff(s.antiBadword)}`,
+        `📵 Anti-call: ${onOff(s.antiCall)}`,
+        `📖 Auto-read: ${onOff(s.autoRead)}`,
+        `🛡️ Mode: ${s.mode || 'public'}`,
+        `🚫 Banned: ${(s.banned || []).length} user`,
+        `👑 Sudo: ${(s.sudo || []).length} user`,
+      ];
+      return lines.join('\n');
+    }
+
+    // ---------- MODERATION (owner only) ----------
+    case 'ban':
+    case 'unban': {
+      const err = needOwner();
+      if (err) return err;
+      const target = resolveTarget(ctx);
+      if (!target) return `Kis ko? Reply/tag/number se batayein: .${command} @user`;
+      const banned = [...(ctx.settings?.banned || [])];
+      if (command === 'ban') {
+        if (banned.some((x) => jidDigits(x) === jidDigits(target))) return 'Ye user pehle se banned hai.';
+        banned.push(target);
+        ctx.updateSettings && ctx.updateSettings({ banned });
+        return `🚫 @${jidDigits(target)} ban kar diya gaya — bot ab is ko jawab nahi dega.`;
+      }
+      const next = banned.filter((x) => jidDigits(x) !== jidDigits(target));
+      if (next.length === banned.length) return 'Ye user banned list me nahi hai.';
+      ctx.updateSettings && ctx.updateSettings({ banned: next });
+      return `✅ @${jidDigits(target)} unban kar diya gaya.`;
+    }
+
+    case 'banlist': {
+      const err = needOwner();
+      if (err) return err;
+      const banned = ctx.settings?.banned || [];
+      if (!banned.length) return '🚫 Banned list khaali hai — koi user ban nahi hai.';
+      return `🚫 *Banned users (${banned.length}):*\n` + banned.map((x) => '• ' + jidDigits(x)).join('\n');
+    }
+
+    case 'sudo':
+    case 'delsudo': {
+      // Sudo list sirf asal owner badal sakta hai (sudo users nahi).
+      if (!isRealOwner(ctx)) return 'Ye command sirf asal owner use kar sakta hai.';
+      const target = resolveTarget(ctx);
+      if (!target) return `Kis ko? Reply/tag/number se batayein: .${command} @user`;
+      const sudo = [...(ctx.settings?.sudo || [])];
+      if (command === 'sudo') {
+        if (sudo.some((x) => jidDigits(x) === jidDigits(target))) return 'Ye user pehle se sudo hai.';
+        sudo.push(target);
+        ctx.updateSettings && ctx.updateSettings({ sudo });
+        return `👑 @${jidDigits(target)} sudo bana diya gaya — ab ye owner commands use kar sakta hai.`;
+      }
+      const next = sudo.filter((x) => jidDigits(x) !== jidDigits(target));
+      if (next.length === sudo.length) return 'Ye user sudo list me nahi hai.';
+      ctx.updateSettings && ctx.updateSettings({ sudo: next });
+      return `✅ @${jidDigits(target)} sudo se hata diya gaya.`;
+    }
+
+    case 'listsudo': {
+      const err = needOwner();
+      if (err) return err;
+      const sudo = ctx.settings?.sudo || [];
+      if (!sudo.length) return '👑 Sudo list khaali hai.';
+      return `👑 *Sudo users (${sudo.length}):*\n` + sudo.map((x) => '• ' + jidDigits(x)).join('\n');
     }
 
     default:
@@ -172,4 +1928,40 @@ async function handleCommand(ctx) {
   }
 }
 
-module.exports = { PREFIX, BOT_NAME, MENU_TEXT, CHANNEL_LINK, CHANNEL_FOOTER, parseCommand, handleCommand, isUrl };
+// Footer helper — index.js ke withChannelLink jaisa, commands.js ke andar
+// bheje gaye messages (tagall/hidetag/tagadmins) ke liye.
+function withFooter(text) {
+  if (!text) return text;
+  if (text.includes('whatsapp.com/channel/')) return text;
+  return text + CHANNEL_FOOTER;
+}
+
+module.exports = {
+  PREFIX,
+  BOT_NAME,
+  VERSION,
+  MENU_TEXT,
+  CHANNEL_LINK,
+  CHANNEL_FOOTER,
+  LIST_CAPTION,
+  PAIRING_URL,
+  COMMANDS,
+  buildMenu,
+  parseCommand,
+  handleCommand,
+  isUrl,
+  isOwner,
+  isRealOwner,
+  isBanned,
+  jidDigits,
+  // Group safety decision helpers (enforcement index.js me hai).
+  containsLink,
+  containsBadWord,
+  shouldDeleteMessage,
+  // AI backend (per-user key pehle, phir env).
+  askAI,
+  // Built-in YouTube downloader (tests ke liye).
+  _downloadYouTube: downloadYouTube,
+  // Games state (tests ke liye — production me sirf memory).
+  _games: games,
+};

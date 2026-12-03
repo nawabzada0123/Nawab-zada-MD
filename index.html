@@ -25,7 +25,7 @@
         <h2>🖥️ Server</h2>
         <span class="pill" id="serverStatus">Checking…</span>
       </div>
-      <p class="muted">Phase 2 — ek server par kai users pair kar sakte hain (limit: 10 sessions). Har user ki apni settings hoti hain.</p>
+      <p class="muted">Phase 4 — ek server par kai users pair kar sakte hain (limit: 10 sessions). Har user ki apni settings hoti hain.</p>
       <details class="adv">
         <summary>Backend URL set karein (advanced)</summary>
         <p class="muted">Deploy ke baad apne bot backend ka URL yahan likhein. Ye sirf aapke browser me save hota hai.</p>
@@ -37,9 +37,105 @@
       </details>
     </section>
 
+    <section class="card hidden" id="settingsCard">
+      <h2>⚙️ Apni Settings</h2>
+      <p class="muted">Ye settings sirf <strong>aapke number</strong> ke liye hain — har paired number ki apni settings hoti hain, kisi aur ka bot in se nahi badalta. Pair hone ke baad apne number ke liye ye options set karein. Save karte hi lagoo ho jati hain — restart ki zaroorat nahi.</p>
+      <label for="settingsNumber">WhatsApp Number (paired)</label>
+      <input id="settingsNumber" type="tel" inputmode="numeric" placeholder="923001234567" autocomplete="off">
+      <div class="row">
+        <button id="loadSettingsBtn" class="btn small">Load Settings</button>
+        <span class="muted tiny">Pehle Load dabayein, phir badlein, phir Save.</span>
+      </div>
+      <div class="toggles">
+        <label><input type="checkbox" id="setAutoStatus"> 👀 Auto Status Seen (status dekhein + react)</label>
+      </div>
+      <label for="setStatusReply">💬 Auto Status Reply (status par ye jawab jayega)</label>
+      <input id="setStatusReply" type="text" placeholder="Masalan: Mashallah ❤️" autocomplete="off">
+      <p class="muted tiny">Khaali chhodein to status par koi jawab nahi jayega. Sirf tab kaam karta hai jab Auto Status Seen ON ho.</p>
+      <div class="toggles">
+        <label><input type="checkbox" id="setAiAutoReply"> 🤖 AI Auto Reply (plain messages ka AI jawab)</label>
+        <label><input type="checkbox" id="setVoice"> 🎙️ Voice note (.menu / .list par)</label>
+        <label><input type="checkbox" id="setAutoReply"> 🤖 Auto-reply (aam messages ka greeting jawab)</label>
+        <label><input type="checkbox" id="setAutoEmoji"> ❤️ Auto-emoji (har message par react)</label>
+        <label><input type="checkbox" id="setGroupWelcome"> 👋 Group welcome</label>
+        <label><input type="checkbox" id="setGroupGoodbye"> 👋 Group goodbye</label>
+        <label><input type="checkbox" id="setAutoRead"> 📖 Auto-read (messages parhe hue mark)</label>
+        <label><input type="checkbox" id="setAntiDelete"> 🗑️ Anti-delete</label>
+        <label><input type="checkbox" id="setAntiViewOnce"> 👁️ Anti-viewonce</label>
+        <label><input type="checkbox" id="setAntiLink"> 🔗 Anti-link (group me links delete)</label>
+        <label><input type="checkbox" id="setAntiBadword"> 🤬 Anti-badword (group me gandi zubaan delete)</label>
+        <label><input type="checkbox" id="setAntiCall"> 📵 Anti-call (incoming calls reject)</label>
+        <!-- Neeche aur toggles add kar sakte hain -->
+      </div>
+
+      <h3>🤖 AI Connect</h3>
+      <p class="muted">Apni AI key lagayein — .ai / .study aur AI auto-reply ke liye. Key sirf aapki settings me save hoti hai, kisi aur ko nahi dikhti.</p>
+      <label for="setAiApiKey">AI API Key</label>
+      <input id="setAiApiKey" type="password" placeholder="sk-... (aapki apni AI key)" autocomplete="off">
+      <div class="row">
+        <button id="clearAiKeyBtn" class="btn small">🗑️ Key clear karein</button>
+      </div>
+      <label for="setAiApiUrl">AI API URL (optional)</label>
+      <input id="setAiApiUrl" type="url" placeholder="Khali chhodein to server setting use hogi" autocomplete="off">
+      <label for="setAiModel">AI Model (optional)</label>
+      <input id="setAiModel" type="text" placeholder="Khali chhodein to server setting use hogi" autocomplete="off">
+
+      <h3>💬 Apne Messages</h3>
+      <p class="muted">In messages ko apne hisaab se likhein — {user} likhein to member ka naam aa jayega.</p>
+      <label for="setWelcomeText">Welcome message (group)</label>
+      <input id="setWelcomeText" type="text" placeholder="Welcome {user}! 👋" autocomplete="off">
+      <label for="setGoodbyeText">Goodbye message (group)</label>
+      <input id="setGoodbyeText" type="text" placeholder="Allah Hafiz {user}." autocomplete="off">
+
+      <label for="setMode">🛡️ Bot Mode</label>
+      <select id="setMode">
+        <option value="public">Public — sab commands use kar sakte hain</option>
+        <option value="self">Self — sirf owner commands use kar sakta hai</option>
+      </select>
+
+      <button id="saveSettingsBtn" class="btn big">Save Settings</button>
+      <p id="settingsMsg" class="msg" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>📱 Pair karne ke 3 steps</h2>
+      <ol class="steps">
+        <li><strong>Neeche number likhein</strong> aur Generate dabayein — 8 harf ka code milega.</li>
+        <li><strong>WhatsApp kholein:</strong> Settings → Linked Devices → Link a Device → <em>Link with phone number instead</em>.</li>
+        <li><strong>Code type karein.</strong> Connect hote hi bot chalu — kisi bhi chat me <code>.menu</code> likhein. Pair hone ke baad upar <strong>⚙️ Apni Settings</strong> khul jayegi.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>✨ Features (Phase 4)</h2>
+      <ul class="features">
+        <li>🤖 <strong>.menu / .list / .ping / .owner / .pair</strong> — kaam kar rahe hain</li>
+        <li>🖼️ <strong>.list</strong> — channel poster + poora menu</li>
+        <li>🎙️ <strong>Voice note</strong> — .menu / .list par larki ki awaz me announcement</li>
+        <li>📢 <strong>Channel link</strong> — har reply aur har media ki caption ke saath</li>
+        <li>🎵 <strong>.play / .playv</strong> — gaana / video (YouTube search)</li>
+        <li>🎨 <strong>.sticker</strong> — photo/video se sticker</li>
+        <li>🎧 <strong>Audio effects</strong> — .bass, .slow, .fast, .nightcore, .robot, .chipmunk, .reverse, .deep, .smooth, .toptt, .tomp3</li>
+        <li>👥 <strong>Group admin</strong> — .kick, .promote, .demote, .add, .invite, .close, .open, .hidetag, .tagall, .tagadmins</li>
+        <li>🎮 <strong>Games</strong> — .tictactoe (bot ke saath), .quiz (5 sawal, score)</li>
+        <li>🛡️ <strong>Group safety</strong> — .antilink, .antibadword, .anticall (default OFF)</li>
+        <li>📖 <strong>Daily</strong> — .quran (ayah + tarjuma), .hadith, .translate, .news — free, koi key nahi</li>
+        <li>⚙️ <strong>Settings commands</strong> — .welcome, .goodbye, .autoread, .autoreact, .antidelete, .antiviewonce, .mode, .settings, .setstatusreply, .aiautoreply</li>
+        <li>🧠 <strong>.ai / .study</strong> — AI key lagne par (apni key settings page se lagayein)</li>
+        <li>🗑️ <strong>Anti-Delete + Anti-ViewOnce</strong> — delete hua text / view-once media dobara dikhata hai</li>
+        <li>👋 <strong>Group Welcome</strong> — naye member ko welcome</li>
+        <li>🌤️ <strong>.weather / .tourl / .uptime / .id</strong> — utility commands</li>
+        <li>💾 <strong>Session backup</strong> — GET /backup?number=… se session JSON download karein (redeploy se pehle)</li>
+        <li>⚙️ <strong>Settings page</strong> — pair ke baad auto-status, status reply, AI key, auto-reply, auto-emoji khud set karein (har number ki apni settings)</li>
+        <li>👥 <strong>Multi-user</strong> — ek server par kai numbers pair ho sakte hain</li>
+        <li>📥 <strong>.download</strong> — abhi setup chahiye (API key ke baghair nahi chalega)</li>
+      </ul>
+      <p class="muted tiny">Jo feature abhi tayyar nahi, usko “jald aa raha hai” likha hai — koi fake daawa nahi.</p>
+    </section>
+
     <section class="card">
       <h2>🔗 Pairing Code Banayein</h2>
-      <p class="muted">Apna WhatsApp number country code ke saath likhein (masalan Pakistan ke liye 92).</p>
+      <p class="muted">Apna WhatsApp number country code ke saath likhein (masalan Pakistan ke liye 92). Isi number se pair hoga — settings bhi isi number se judengi.</p>
       <label for="phone">WhatsApp Number</label>
       <input id="phone" type="tel" inputmode="numeric" placeholder="923001234567" autocomplete="off">
       <button id="genBtn" class="btn big">Generate Pair Code</button>
@@ -55,59 +151,9 @@
       </div>
     </section>
 
-    <section class="card hidden" id="settingsCard">
-      <h2>⚙️ Apni Settings</h2>
-      <p class="muted">Pair hone ke baad apne number ke liye ye options set karein. Save karte hi lagoo ho jati hain — restart ki zaroorat nahi.</p>
-      <label for="settingsNumber">WhatsApp Number (paired)</label>
-      <input id="settingsNumber" type="tel" inputmode="numeric" placeholder="923001234567" autocomplete="off">
-      <div class="row">
-        <button id="loadSettingsBtn" class="btn small">Load Settings</button>
-        <span class="muted tiny">Pehle Load dabayein, phir badlein, phir Save.</span>
-      </div>
-      <div class="toggles">
-        <label><input type="checkbox" id="setChannelLink"> 📢 Channel link har reply ke neeche</label>
-        <label><input type="checkbox" id="setVoice"> 🎙️ Voice note (.menu / .list par)</label>
-        <label><input type="checkbox" id="setAutoReply"> 🤖 Auto-reply (aam messages ka jawab)</label>
-        <label><input type="checkbox" id="setAutoStatus"> 👀 Auto-status (status dekhein + react)</label>
-        <label><input type="checkbox" id="setAutoEmoji"> ❤️ Auto-emoji (har message par react)</label>
-        <label><input type="checkbox" id="setGroupWelcome"> 👋 Group welcome / goodbye</label>
-        <label><input type="checkbox" id="setAntiDelete"> 🗑️ Anti-delete</label>
-      </div>
-      <button id="saveSettingsBtn" class="btn big">Save Settings</button>
-      <p id="settingsMsg" class="msg" role="status"></p>
-    </section>
-
-    <section class="card">
-      <h2>📱 Pair karne ke 3 steps</h2>
-      <ol class="steps">
-        <li><strong>Upar number likhein</strong> aur Generate dabayein — 8 harf ka code milega.</li>
-        <li><strong>WhatsApp kholein:</strong> Settings → Linked Devices → Link a Device → <em>Link with phone number instead</em>.</li>
-        <li><strong>Code type karein.</strong> Connect hote hi bot chalu — kisi bhi chat me <code>.menu</code> likhein. Pair hone ke baad upar <strong>⚙️ Apni Settings</strong> khul jayegi.</li>
-      </ol>
-    </section>
-
-    <section class="card">
-      <h2>✨ Features (Phase 2)</h2>
-      <ul class="features">
-        <li>🤖 <strong>.menu / .list / .ping / .owner</strong> — kaam kar rahe hain</li>
-        <li>🎙️ <strong>Voice note</strong> — .menu / .list par larki ki awaz me announcement</li>
-        <li>📢 <strong>Channel link</strong> — har reply ke neeche WhatsApp channel ka link</li>
-        <li>🎨 <strong>.sticker</strong> — photo/video se sticker</li>
-        <li>🧠 <strong>.ai</strong> — AI key lagne par</li>
-        <li>🗑️ <strong>Anti-Delete</strong> — delete hua text dobara dikhata hai</li>
-        <li>👋 <strong>Group Welcome</strong> — naye member ko welcome</li>
-        <li>📣 <strong>.tagall</strong> — group admin sab ko tag karein</li>
-        <li>⚙️ <strong>Settings page</strong> — pair ke baad auto-reply, auto-status, auto-emoji khud set karein</li>
-        <li>👥 <strong>Multi-user</strong> — ek server par kai numbers pair ho sakte hain</li>
-        <li>📥 <strong>.download</strong> — abhi setup chahiye (API key ke baghair nahi chalega)</li>
-        <li>🎮 <strong>Games</strong> — Phase 2 me aayenge, abhi nahi hain</li>
-      </ul>
-      <p class="muted tiny">Jo feature abhi tayyar nahi, usko “jald aa raha hai” likha hai — koi fake daawa nahi.</p>
-    </section>
-
     <footer class="foot">
       <p>NAWAB ZADA MD • Baileys (Node.js) par bana • Unofficial — test number only</p>
-      <p class="muted tiny">Session usi server par save hoti hai jis se pair kiya. Server wipe ho to dobara pair karna hoga — session file ka koi download backup nahi hai.</p>
+      <p class="muted tiny">Session usi server par save hoti hai jis se pair kiya. Server wipe ho to dobara pair karna hoga — redeploy se pehle GET /backup?number=… se backup le lein, ya Railway me Volume lagayein (UPLOAD.md dekhein).</p>
     </footer>
   </main>
 <script src="app.js"></script>

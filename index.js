@@ -87,7 +87,18 @@ const BASE_SESSION_DIR = path.join(__dirname, 'session');
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 200);
 const PAIR_COOLDOWN_MS = 30_000;
 const VOICE_FILE = path.join(__dirname, 'voice-menu.ogg');
-const AUTO_EMOJI = '❤️'; // auto-emoji + auto-status reaction
+// Auto-emoji pool — har message par in me se ek RANDOM emoji react lagta hai
+// (owner order 2026-12-03: ek emoji nahi, beshumar mukhtalif emoji).
+const EMOJI_POOL = [
+  '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🤎', '💖',
+  '💗', '💓', '💞', '💕', '💘', '💝', '💟', '😍', '🥰', '😘',
+  '😊', '😄', '😁', '🤗', '😎', '🥳', '😂', '🤣', '😉', '😇',
+  '🔥', '⭐', '🌟', '✨', '💫', '🌸', '🌹', '🌺', '🌻', '👍',
+  '👏', '🙌', '👌', '🤝', '🫶', '💪', '🎉', '🎊', '😻', '🐱',
+];
+function pickRandomEmoji() {
+  return EMOJI_POOL[Math.floor(Math.random() * EMOJI_POOL.length)];
+}
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
@@ -109,7 +120,7 @@ const DEFAULT_SETTINGS = {
   autoReply: true,    // reply to plain non-command messages
   autoStatus: false,  // Auto Status Seen — status dekhein + react (default NO)
   statusReply: '',    // Auto Status Reply — status par ye text jawab dein (khaali = koi jawab nahi)
-  autoEmoji: true,    // react ❤️ to every incoming message — ON by default (owner order 2026-12-03: har chat, har message par emoji lazmi)
+  autoEmoji: true,    // har message par RANDOM emoji react (dusron + owner ke apne) — ON by default (owner order 2026-12-03: har chat, har message par emoji lazmi)
   groupWelcome: true, // group welcome (Phase 1 behaviour)
   groupGoodbye: true, // group goodbye
   antiDelete: true,   // anti-delete for text (Phase 1 behaviour)
@@ -125,12 +136,14 @@ const DEFAULT_SETTINGS = {
   aiModel: '',         // AI Connect — AI model (khaali = server env default)
   aiAutoReply: true,   // AI auto-reply — plain messages ka AI jawab (default ON)
   mode: 'public',     // public | self (self = only owner commands work)
+  prefix: '.',        // command prefix (per user, .prefix se badalta hai)
   banned: [],         // banned user JIDs (owner-only .ban)
   sudo: [],           // extra users allowed owner commands
+  scheduled: [],      // .schedule messages — { jid, text, at } (restart-safe)
 };
 // channelLink BOOL_KEYS me NAHI hai — use koi API/command band nahi kar sakta.
 const BOOL_KEYS = ['voice', 'autoReply', 'autoStatus', 'autoEmoji', 'groupWelcome', 'groupGoodbye', 'antiDelete', 'autoRead', 'antiViewOnce', 'antiLink', 'antiBadword', 'antiCall', 'aiAutoReply'];
-const STRING_KEYS = ['welcomeText', 'goodbyeText', 'statusReply', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode'];
+const STRING_KEYS = ['welcomeText', 'goodbyeText', 'statusReply', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode', 'prefix'];
 const ARRAY_KEYS = ['banned', 'sudo'];
 const SETTING_KEYS = [...BOOL_KEYS, ...STRING_KEYS, ...ARRAY_KEYS];
 
@@ -159,6 +172,17 @@ function applySettingsPatch(current, incoming) {
         .filter(Boolean)
         .slice(0, 100);
     }
+  }
+  // Scheduled messages: objects hain (strings nahi), is liye alag validate.
+  if (Array.isArray(incoming.scheduled)) {
+    next.scheduled = incoming.scheduled
+      .filter((x) => x && typeof x.jid === 'string' && typeof x.text === 'string' && typeof x.at === 'number')
+      .slice(0, 50);
+  }
+  // Prefix: sirf ek symbol (ya default '.'), letter/number nahi.
+  if (typeof incoming.prefix === 'string') {
+    const p = incoming.prefix.trim();
+    if (p === '.' || (p.length === 1 && !/[A-Za-z0-9\s]/.test(p))) next.prefix = p;
   }
   // CHANNEL LINK LOCK: channel link hamesha ON rehta hai — koi API ya
   // command use band nahi kar sakta (owner order, Phase 4).
@@ -256,8 +280,8 @@ async function handleCall(session, call) {
 // Status message ho to true return karta hai (handled). Apne khud ke
 // status (fromMe) ko kabhi nahi chheerta.
 // autoStatus OFF ho to status ko bilkul ignore karta hai — na view, na react.
-// autoStatus ON ho to status view karta hai (readMessages) + ❤️ react karta
-// hai; aur statusReply khaali na ho to status owner ko usi text ka jawab
+// autoStatus ON ho to status view karta hai (readMessages) + random emoji
+// react karta hai; aur statusReply khaali na ho to status owner ko usi text ka jawab
 // bhejta hai (status reply — quoted).
 async function handleStatus(session, msg) {
   if (msg.key.remoteJid !== 'status@broadcast') return false;
@@ -267,7 +291,7 @@ async function handleStatus(session, msg) {
   if (!settings.autoStatus) return true;
   try {
     await sock.readMessages([msg.key]); // mark viewed (Auto Status Seen)
-    await sock.sendMessage(msg.key.remoteJid, { react: { text: AUTO_EMOJI, key: msg.key } });
+    await sock.sendMessage(msg.key.remoteJid, { react: { text: pickRandomEmoji(), key: msg.key } });
   } catch (err) {
     log('auto-status failed:', err.message);
   }
@@ -297,7 +321,7 @@ const AI_AUTOREPLY_PROMPT =
 // aiAutoReply OFF ho to poori khamoshi — na AI jawab, na greeting.
 // Commands is se mutasir nahi hote (wo upar handle ho chuke hain).
 // Returns true agar kuch bheja gaya.
-async function handlePlainMessage(session, msg, text) {
+async function handlePlainMessage(session, msg, text, number) {
   const sock = session.sock;
   const settings = session.settings;
   const jid = msg.key.remoteJid;
@@ -313,7 +337,10 @@ async function handlePlainMessage(session, msg, text) {
       `Assalam-o-Alaikum! 👋 Main *${BOT_NAME}* hoon.\n` +
       `.menu likhein — menu, sticker aur baaki features dekhne ke liye.`;
     await sock.sendMessage(jid, { text: withChannelLink(greeting, settings) }, { quoted: msg });
-    if (settings.voice) await sendVoiceNote(sock, jid);
+    if (settings.voice) {
+      const fwdCtx = number ? forwardContextInfo(await getChannelForward(number)) : null;
+      await sendVoiceNote(sock, jid, fwdCtx);
+    }
     return true;
   }
   return false;
@@ -333,6 +360,83 @@ const env = {
   AI_MODEL: process.env.AI_MODEL || '',
   DOWNLOADER_API_URL: process.env.DOWNLOADER_API_URL || '',
 };
+
+// ---------- channel-forward (task 3 + 6) ----------
+// Channel ka newsletter JID runtime par resolve hota hai — kabhi guess
+// nahi karte. Pehli baar sock.newsletterMetadata('invite', code) se
+// nikaalte hain (channel link ka invite code public hai), phir cache kar
+// lete hain. Na mile to null — caption/follow-up link hi fallback hai.
+// serverMessageId JAAN BOOJH kar nahi lagate — channel ki kisi khaas
+// post ka ID invent karna jhoot hoga.
+const CHANNEL_INVITE_CODE = '0029VbAkDY78fewkogz8ci0Y';
+const channelJidCache = new Map(); // number -> { newsletterJid, newsletterName }
+async function getChannelForward(number) {
+  const cached = channelJidCache.get(number);
+  if (cached) return cached;
+  const session = sessions.get(number);
+  const sock = session && session.sock;
+  if (!sock || typeof sock.newsletterMetadata !== 'function') return null;
+  try {
+    const meta = await sock.newsletterMetadata('invite', CHANNEL_INVITE_CODE);
+    const jid = meta && meta.id;
+    if (!jid || !String(jid).endsWith('@newsletter')) {
+      log('channel JID resolve nahi hua:', jid || 'none');
+      return null;
+    }
+    const info = { newsletterJid: jid, newsletterName: meta.name || 'Nawab_zada_MD' };
+    channelJidCache.set(number, info);
+    return info;
+  } catch (err) {
+    log('channel JID resolve failed:', err.message);
+    return null;
+  }
+}
+// Baileys contextInfo shape jo WhatsApp ko "channel se forwarded" dikhata hai.
+function forwardContextInfo(f) {
+  if (!f || !f.newsletterJid) return null;
+  return {
+    isForwarded: true,
+    forwardingScore: 2,
+    forwardedNewsletterMessageInfo: {
+      newsletterJid: f.newsletterJid,
+      newsletterName: f.newsletterName || 'Nawab_zada_MD',
+    },
+  };
+}
+
+// ---------- scheduled messages (.schedule) ----------
+// Settings me save hue scheduled messages ko timer par lagayein.
+// Restart par bhi dobara arm hote hain (connection open par).
+function armScheduled(number) {
+  const session = sessions.get(number);
+  if (!session || !session.sock) return;
+  const sock = session.sock;
+  if (!session.scheduledTimers) session.scheduledTimers = new Map();
+  const jobs = Array.isArray(session.settings.scheduled) ? session.settings.scheduled : [];
+  for (const job of jobs) {
+    const key = `${job.jid}|${job.at}|${job.text}`;
+    if (session.scheduledTimers.has(key)) continue;
+    const delay = Math.max(0, (job.at || 0) - Date.now());
+    const timer = setTimeout(async () => {
+      session.scheduledTimers.delete(key);
+      const s = sessions.get(number);
+      if (s) {
+        const next = (s.settings.scheduled || []).filter(
+          (x) => !(x.jid === job.jid && x.at === job.at && x.text === job.text)
+        );
+        const updated = applySettingsPatch(s.settings, { scheduled: next });
+        try { saveSettings(number, updated); } catch { /* ignore */ }
+        s.settings = updated;
+      }
+      try {
+        await sock.sendMessage(job.jid, { text: `⏰ *Scheduled message:*\n${job.text}` });
+      } catch (err) {
+        log('scheduled send failed:', err.message);
+      }
+    }, delay);
+    session.scheduledTimers.set(key, timer);
+  }
+}
 
 function sessionDir(number) {
   return path.join(BASE_SESSION_DIR, number);
@@ -366,14 +470,18 @@ function getText(msg) {
   );
 }
 
-async function sendVoiceNote(sock, jid) {
+async function sendVoiceNote(sock, jid, fwdCtx) {
   try {
     if (!fs.existsSync(VOICE_FILE)) return false;
-    await sock.sendMessage(jid, {
+    const payload = {
       audio: fs.readFileSync(VOICE_FILE),
       mimetype: 'audio/ogg; codecs=opus',
       ptt: true, // voice note (not a plain audio file)
-    });
+    };
+    // Task 6: voice note bhi channel se forwarded dikhe — channel me
+    // post kiye baghair, sirf contextInfo se.
+    if (fwdCtx) payload.contextInfo = fwdCtx;
+    await sock.sendMessage(jid, payload);
     return true;
   } catch (err) {
     log('voice note failed:', err.message);
@@ -396,6 +504,8 @@ async function startSocket(number) {
     recentTexts: new Map(),
     greeted: new Map(), // auto-reply 24h limit (chat JID -> timestamp)
     warned: new Map(),  // group safety warnings (key -> timestamp)
+    scheduledTimers: new Map(), // .schedule timers (job key -> timeout)
+    botSentIds: new Set(), // bot ke bheje hue messages ke IDs — in par kabhi react nahi (loop se bachao)
   };
   session.state = 'connecting';
   sessions.set(number, session);
@@ -419,6 +529,22 @@ async function startSocket(number) {
   });
   session.sock = sock;
 
+  // Bot ke bheje hue har message ka ID yaad rakhein — auto-emoji in par
+  // react nahi karta (bot apne hi replies par emoji nahi lagata).
+  const rawSendMessage = sock.sendMessage.bind(sock);
+  sock.sendMessage = async (...args) => {
+    const sent = await rawSendMessage(...args);
+    try {
+      const id = sent && sent.key && sent.key.id;
+      if (id) {
+        const ids = session.botSentIds || (session.botSentIds = new Set());
+        ids.add(id);
+        if (ids.size > 500) ids.delete(ids.values().next().value); // purana sab se pehle nikalein
+      }
+    } catch { /* ignore */ }
+    return sent;
+  };
+
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', (update) => {
@@ -426,6 +552,7 @@ async function startSocket(number) {
     if (connection) {
       session.state = connection === 'open' ? 'open' : connection;
       log('connection', maskNumber(number) + ':', connection);
+      if (connection === 'open') armScheduled(number);
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -514,6 +641,24 @@ async function restoreSessions() {
   }
 }
 
+// Auto-emoji: har message par pool se ek random emoji react.
+// - Dusron ke messages par react (pehle jaisa).
+// - Owner ke apne messages par BHI react (owner order 2026-12-03:
+//   "mere message par emoji send ho").
+// - Bot ke apne bheje hue messages par KABHI react nahi (botSentIds).
+// - Status messages par nahi (wo handleStatus ka kaam hai).
+// React ek message nahi hota, is liye loop ka khatra nahi.
+async function autoEmojiReact(session, msg) {
+  if (!session.settings.autoEmoji) return;
+  if (msg.key.remoteJid === 'status@broadcast') return;
+  if (session.botSentIds && session.botSentIds.has(msg.key.id)) return;
+  try {
+    await session.sock.sendMessage(msg.key.remoteJid, { react: { text: pickRandomEmoji(), key: msg.key } });
+  } catch (err) {
+    log('auto-emoji failed:', err.message);
+  }
+}
+
 async function onMessage(number, msg) {
   const session = sessions.get(number);
   if (!session || !session.sock) return;
@@ -582,10 +727,14 @@ async function onMessage(number, msg) {
   }
 
   if (!text) return;
-  const parsed = parseCommand(text);
-  // Apne number se bheja gaya command (.menu, .ping...) CHALNA chahiye —
-  // sirf non-command apne messages ignore hote hain (no self-reply loops).
-  if (msg.key.fromMe && !parsed) return;
+  const parsed = parseCommand(text, settings.prefix || '.');
+  // Apne number se bheja gaya command (.menu, .ping...) CHALNA chahiye.
+  // Non-command apne messages par sirf auto-emoji lagta hai — na jawab,
+  // na command, na group safety (no self-reply loops).
+  if (msg.key.fromMe && !parsed) {
+    await autoEmojiReact(session, msg);
+    return;
+  }
   rememberText(session, jid, msg.key, text, msg.key.participant || msg.key.remoteJid);
 
   // --- Self mode: sirf owner/sudo ke commands chalte hain.
@@ -594,14 +743,9 @@ async function onMessage(number, msg) {
     return;
   }
 
-  // --- Auto-emoji: react to each incoming message from others.
-  if (settings.autoEmoji && !msg.key.fromMe) {
-    try {
-      await sock.sendMessage(jid, { react: { text: AUTO_EMOJI, key: msg.key } });
-    } catch (err) {
-      log('auto-emoji failed:', err.message);
-    }
-  }
+  // --- Auto-emoji: har message par random emoji react
+  // (dusron ke + owner ke apne; bot ke apne messages par nahi).
+  await autoEmojiReact(session, msg);
 
   const isGroup = jid.endsWith('@g.us');
 
@@ -642,6 +786,9 @@ async function onMessage(number, msg) {
       settings,
       sessionNumber: number,
       startedAt: serverStartedAt,
+      // Channel-forward (task 3): commands.js is se runtime-resolved
+      // newsletter JID leta hai — kabhi hardcoded/guessed JID nahi.
+      getChannelForward: () => getChannelForward(number),
       // Settings commands (.welcome/.ban/...) isi se save karte hain —
       // settings page wali API bhi wahi applySettingsPatch use karti hai.
       updateSettings: (patch) => {
@@ -661,19 +808,27 @@ async function onMessage(number, msg) {
       },
     });
     if (reply) {
-      await sock.sendMessage(jid, { text: withChannelLink(reply, settings) }, { quoted: msg });
-      // Voice note under .menu / .list (and .help) when enabled.
-      if (settings.voice && ['menu', 'list', 'help'].includes(parsed.command)) {
-        await sendVoiceNote(sock, jid);
+      // .menu/.list/.help ka text bhi channel se forwarded dikhe.
+      const isList = ['menu', 'list', 'help'].includes(parsed.command);
+      const fwdCtx = isList ? forwardContextInfo(await getChannelForward(number)) : null;
+      const payload = { text: withChannelLink(reply, settings) };
+      if (fwdCtx) payload.contextInfo = fwdCtx;
+      await sock.sendMessage(jid, payload, { quoted: msg });
+      // Voice note under .menu / .list (and .help) when enabled — bhi
+      // channel se forwarded (task 6), channel me post kiye baghair.
+      if (settings.voice && isList) {
+        await sendVoiceNote(sock, jid, fwdCtx);
       }
     }
+    // .schedule ne koi naya job save kiya ho to use abhi arm karein.
+    armScheduled(number);
     return;
   }
 
   // --- Plain messages: AI auto-reply / greeting fallback / khamoshi.
   // (Auto-emoji par koi limit nahi — wo har message par lagta hai.)
   if (!msg.key.fromMe) {
-    await handlePlainMessage(session, msg, text);
+    await handlePlainMessage(session, msg, text, number);
   }
 }
 
@@ -862,4 +1017,4 @@ app.listen(PORT, () => {
 
 // Tests ke liye export (server phir bhi chalu hota hai — test process
 // end par process.exit karta hai).
-module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, onMessage, applySettingsPatch, DEFAULT_SETTINGS, _sessions: sessions };
+module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, _sessions: sessions };

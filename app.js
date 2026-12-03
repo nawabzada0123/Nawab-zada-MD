@@ -53,6 +53,7 @@ const TEXT_FIELDS = {
   setGoodbyeText: 'goodbyeText',
   setAiApiUrl: 'aiApiUrl',
   setAiModel: 'aiModel',
+  setPrefix: 'prefix',
 };
 // Mode select (public/self) — string setting, toggle nahi.
 const MODE_FIELD = 'setMode';

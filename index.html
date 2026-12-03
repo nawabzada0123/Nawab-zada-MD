@@ -56,7 +56,7 @@
         <label><input type="checkbox" id="setAiAutoReply"> 🤖 AI Auto Reply (plain messages ka AI jawab)</label>
         <label><input type="checkbox" id="setVoice"> 🎙️ Voice note (.menu / .list par)</label>
         <label><input type="checkbox" id="setAutoReply"> 🤖 Auto-reply (aam messages ka greeting jawab)</label>
-        <label><input type="checkbox" id="setAutoEmoji"> ❤️ Auto-emoji (har message par react)</label>
+        <label><input type="checkbox" id="setAutoEmoji"> 🎨 Auto-emoji (har message par random emoji react)</label>
         <label><input type="checkbox" id="setGroupWelcome"> 👋 Group welcome</label>
         <label><input type="checkbox" id="setGroupGoodbye"> 👋 Group goodbye</label>
         <label><input type="checkbox" id="setAutoRead"> 📖 Auto-read (messages parhe hue mark)</label>
@@ -68,8 +68,8 @@
         <!-- Neeche aur toggles add kar sakte hain -->
       </div>
 
-      <h3>🤖 AI Connect</h3>
-      <p class="muted">Apni AI key lagayein — .ai / .study aur AI auto-reply ke liye. Key sirf aapki settings me save hoti hai, kisi aur ko nahi dikhti.</p>
+      <h3>🤖 AI Connect (optional)</h3>
+      <p class="muted">AI key ki zaroorat NAHI hai — .ai / .study aur AI auto-reply free AI se asal jawab dete hain. Apni AI key sirf tab lagayein jab apna AI endpoint/model use karna ho. Key sirf aapki settings me save hoti hai, kisi aur ko nahi dikhti.</p>
       <label for="setAiApiKey">AI API Key</label>
       <input id="setAiApiKey" type="password" placeholder="sk-... (aapki apni AI key)" autocomplete="off">
       <div class="row">
@@ -92,6 +92,10 @@
         <option value="public">Public — sab commands use kar sakte hain</option>
         <option value="self">Self — sirf owner commands use kar sakta hai</option>
       </select>
+
+      <label for="setPrefix">🔤 Command Prefix (ek symbol, jaise . ! # /)</label>
+      <input id="setPrefix" type="text" placeholder="." maxlength="1" autocomplete="off">
+      <p class="muted tiny">Default <strong>.</strong> hai — badal kar Save dabayein. Commands phir usi symbol se chalengi (masalan !menu).</p>
 
       <button id="saveSettingsBtn" class="btn big">Save Settings</button>
       <p id="settingsMsg" class="msg" role="status"></p>
@@ -120,8 +124,8 @@
         <li>🎮 <strong>Games</strong> — .tictactoe (bot ke saath), .quiz (5 sawal, score)</li>
         <li>🛡️ <strong>Group safety</strong> — .antilink, .antibadword, .anticall (default OFF)</li>
         <li>📖 <strong>Daily</strong> — .quran (ayah + tarjuma), .hadith, .translate, .news — free, koi key nahi</li>
-        <li>⚙️ <strong>Settings commands</strong> — .welcome, .goodbye, .autoread, .autoreact, .antidelete, .antiviewonce, .mode, .settings, .setstatusreply, .aiautoreply</li>
-        <li>🧠 <strong>.ai / .study</strong> — AI key lagne par (apni key settings page se lagayein)</li>
+        <li>⚙️ <strong>Settings commands</strong> — .welcome, .goodbye, .autoread, .autoreact, .antidelete, .antiviewonce, .mode, .prefix, .settings, .setstatusreply, .aiautoreply, .broadcast, .schedule</li>
+        <li>🧠 <strong>.ai / .study / .imagine</strong> — free AI se asal jawab aur tasveer (koi key nahi chahiye; apni key ho to settings page se lagayein)</li>
         <li>🗑️ <strong>Anti-Delete + Anti-ViewOnce</strong> — delete hua text / view-once media dobara dikhata hai</li>
         <li>👋 <strong>Group Welcome</strong> — naye member ko welcome</li>
         <li>🌤️ <strong>.weather / .tourl / .uptime / .id</strong> — utility commands</li>

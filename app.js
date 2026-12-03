@@ -29,7 +29,8 @@ let countdownTimer = null;
 
 function backendUrl() {
   const saved = (localStorage.getItem('nawab_backend_url') || '').trim();
-  return saved || DEFAULT_BACKEND_URL;
+  // Same server serves both the page and the API, so default to this origin.
+  return saved || DEFAULT_BACKEND_URL || window.location.origin;
 }
 
 function setMsg(text, kind) {

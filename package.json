@@ -5,7 +5,7 @@
     "pino": "^9.3.2",
     "qrcode-terminal": "^0.12.0"
   },
-  "description": "NAWAB ZADA MD \u2014 own WhatsApp Multi-Device bot (Baileys). Pairing site + 1-server bot backend for testing. Unofficial \u2014 use a TEST number only.",
+  "description": "NAWAB ZADA MD — own WhatsApp Multi-Device bot (Baileys). Phase 2: multi-user sessions, channel link, voice note, per-user settings, auto-reply/status/emoji, group .tagall. Unofficial — use a TEST number only.",
   "engines": {
     "node": ">=20"
   },
@@ -18,5 +18,5 @@
     "start": "node index.js"
   },
   "type": "commonjs",
-  "version": "0.1.0"
+  "version": "2.0.0"
 }

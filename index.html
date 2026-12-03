@@ -25,7 +25,7 @@
         <h2>🖥️ Server</h2>
         <span class="pill" id="serverStatus">Checking…</span>
       </div>
-      <p class="muted">Server 1 — Phase 1 me sirf 1 server hai. Limit: 1 session.</p>
+      <p class="muted">Phase 2 — ek server par kai users pair kar sakte hain (limit: 10 sessions). Har user ki apni settings hoti hain.</p>
       <details class="adv">
         <summary>Backend URL set karein (advanced)</summary>
         <p class="muted">Deploy ke baad apne bot backend ka URL yahan likhein. Ye sirf aapke browser me save hota hai.</p>
@@ -55,23 +55,50 @@
       </div>
     </section>
 
+    <section class="card hidden" id="settingsCard">
+      <h2>⚙️ Apni Settings</h2>
+      <p class="muted">Pair hone ke baad apne number ke liye ye options set karein. Save karte hi lagoo ho jati hain — restart ki zaroorat nahi.</p>
+      <label for="settingsNumber">WhatsApp Number (paired)</label>
+      <input id="settingsNumber" type="tel" inputmode="numeric" placeholder="923001234567" autocomplete="off">
+      <div class="row">
+        <button id="loadSettingsBtn" class="btn small">Load Settings</button>
+        <span class="muted tiny">Pehle Load dabayein, phir badlein, phir Save.</span>
+      </div>
+      <div class="toggles">
+        <label><input type="checkbox" id="setChannelLink"> 📢 Channel link har reply ke neeche</label>
+        <label><input type="checkbox" id="setVoice"> 🎙️ Voice note (.menu / .list par)</label>
+        <label><input type="checkbox" id="setAutoReply"> 🤖 Auto-reply (aam messages ka jawab)</label>
+        <label><input type="checkbox" id="setAutoStatus"> 👀 Auto-status (status dekhein + react)</label>
+        <label><input type="checkbox" id="setAutoEmoji"> ❤️ Auto-emoji (har message par react)</label>
+        <label><input type="checkbox" id="setGroupWelcome"> 👋 Group welcome / goodbye</label>
+        <label><input type="checkbox" id="setAntiDelete"> 🗑️ Anti-delete</label>
+      </div>
+      <button id="saveSettingsBtn" class="btn big">Save Settings</button>
+      <p id="settingsMsg" class="msg" role="status"></p>
+    </section>
+
     <section class="card">
       <h2>📱 Pair karne ke 3 steps</h2>
       <ol class="steps">
         <li><strong>Upar number likhein</strong> aur Generate dabayein — 8 harf ka code milega.</li>
         <li><strong>WhatsApp kholein:</strong> Settings → Linked Devices → Link a Device → <em>Link with phone number instead</em>.</li>
-        <li><strong>Code type karein.</strong> Connect hote hi bot chalu — kisi bhi chat me <code>.menu</code> likhein.</li>
+        <li><strong>Code type karein.</strong> Connect hote hi bot chalu — kisi bhi chat me <code>.menu</code> likhein. Pair hone ke baad upar <strong>⚙️ Apni Settings</strong> khul jayegi.</li>
       </ol>
     </section>
 
     <section class="card">
-      <h2>✨ Features (Phase 1)</h2>
+      <h2>✨ Features (Phase 2)</h2>
       <ul class="features">
-        <li>🤖 <strong>.menu / .ping / .owner</strong> — kaam kar rahe hain</li>
+        <li>🤖 <strong>.menu / .list / .ping / .owner</strong> — kaam kar rahe hain</li>
+        <li>🎙️ <strong>Voice note</strong> — .menu / .list par larki ki awaz me announcement</li>
+        <li>📢 <strong>Channel link</strong> — har reply ke neeche WhatsApp channel ka link</li>
         <li>🎨 <strong>.sticker</strong> — photo/video se sticker</li>
         <li>🧠 <strong>.ai</strong> — AI key lagne par</li>
         <li>🗑️ <strong>Anti-Delete</strong> — delete hua text dobara dikhata hai</li>
         <li>👋 <strong>Group Welcome</strong> — naye member ko welcome</li>
+        <li>📣 <strong>.tagall</strong> — group admin sab ko tag karein</li>
+        <li>⚙️ <strong>Settings page</strong> — pair ke baad auto-reply, auto-status, auto-emoji khud set karein</li>
+        <li>👥 <strong>Multi-user</strong> — ek server par kai numbers pair ho sakte hain</li>
         <li>📥 <strong>.download</strong> — abhi setup chahiye (API key ke baghair nahi chalega)</li>
         <li>🎮 <strong>Games</strong> — Phase 2 me aayenge, abhi nahi hain</li>
       </ul>

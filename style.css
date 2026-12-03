@@ -85,5 +85,8 @@ input:focus { outline: 2px solid var(--gold); }
 .features { list-style: none; line-height: 1.9; font-size: 14px; }
 .adv { margin-top: 12px; font-size: 14px; }
 .adv summary { cursor: pointer; color: var(--gold); }
+.toggles { margin: 12px 0 4px; }
+.toggles label { display: flex; gap: 8px; align-items: center; margin: 10px 0; font-size: 15px; cursor: pointer; }
+.toggles input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--gold); flex: none; }
 .foot { text-align: center; color: var(--muted); font-size: 13px; line-height: 1.6; }
 code { background: rgba(255, 255, 255, .1); padding: 1px 6px; border-radius: 6px; }

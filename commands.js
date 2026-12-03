@@ -12,10 +12,17 @@
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
 
+// WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
+// har reply ke saath CHANNEL_FOOTER jodta hai, jab tak user ne settings
+// me channel link band na kiya ho).
+const CHANNEL_LINK = 'https://whatsapp.com/channel/0029VbAkDY78fewkogz8ci0Y';
+const CHANNEL_FOOTER = `\n\n📢 Hamara WhatsApp channel follow karein:\n${CHANNEL_LINK}`;
+
 const MENU_TEXT = `*${BOT_NAME}* — Menu
 
 *General*
 .menu — ye list
+.list — yehi list dobara
 .ping — speed check
 .owner — owner ka number
 
@@ -24,6 +31,9 @@ const MENU_TEXT = `*${BOT_NAME}* — Menu
   (photo ya video par reply karke likhein)
 .ai <sawal> — AI se sawal (key lagegi to)
 .download <link> — video download (API lagegi to)
+
+*Group*
+.tagall — group ke sab members ko tag karein (sirf admin)
 
 *Note:* Ye unofficial bot hai. Test number par
 use karein, main number par ban ka risk hai.`;
@@ -59,11 +69,13 @@ async function handleCommand(ctx) {
   switch (command) {
     case 'menu':
     case 'help':
+    case 'list':
       return MENU_TEXT;
 
     case 'ping': {
       const start = Date.now();
-      await sock.sendMessage(replyJid, { text: 'Pong! 🏓' }, { quoted: msg });
+      const pong = 'Pong! 🏓' + (ctx.settings?.channelLink === false ? '' : CHANNEL_FOOTER);
+      await sock.sendMessage(replyJid, { text: pong }, { quoted: msg });
       return `Speed: ${Date.now() - start}ms\n${BOT_NAME} online hai.`;
     }
 
@@ -92,10 +104,33 @@ async function handleCommand(ctx) {
           isVideo ? { video: buffer, asSticker: true } : { image: buffer, asSticker: true },
           { quoted: msg }
         );
-        return null; // already sent the sticker
+        // Caption text wapas bhejte hain taake index.js us par bhi
+        // channel link laga sake (sticker ke saath text reply bhi aaye).
+        return 'Sticker bhej diya! 🎨';
       } catch (err) {
         console.error('[sticker] failed:', err.message);
         return 'Sticker banane me error aaya. Dobara try karein.';
+      }
+    }
+
+    case 'tagall': {
+      if (!ctx.isGroup) return 'Ye command sirf group me chalti hai.';
+      try {
+        const meta = await sock.groupMetadata(replyJid);
+        const me = meta.participants.find(
+          (p) => p.id === sender || p.id.split('@')[0] === sender.split('@')[0]
+        );
+        const isAdmin = me && (me.admin === 'admin' || me.admin === 'superadmin');
+        if (!isAdmin) return 'Sirf group admin .tagall use kar sakta hai.';
+        const mentions = meta.participants.map((p) => p.id);
+        const tagText =
+          `📢 *${BOT_NAME}* — sab ko tag:\n` +
+          mentions.map((id) => '@' + id.split('@')[0]).join(' ');
+        await sock.sendMessage(replyJid, { text: tagText + CHANNEL_FOOTER, mentions }, { quoted: msg });
+        return null; // already sent (with channel link)
+      } catch (err) {
+        console.error('[tagall] failed:', err.message);
+        return '.tagall nahi chal saka. Dobara try karein.';
       }
     }
 
@@ -137,4 +172,4 @@ async function handleCommand(ctx) {
   }
 }
 
-module.exports = { PREFIX, BOT_NAME, MENU_TEXT, parseCommand, handleCommand, isUrl };
+module.exports = { PREFIX, BOT_NAME, MENU_TEXT, CHANNEL_LINK, CHANNEL_FOOTER, parseCommand, handleCommand, isUrl };

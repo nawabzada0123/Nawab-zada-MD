@@ -24,8 +24,111 @@ const countdownEl = $('countdown');
 const serverStatus = $('serverStatus');
 const backendInput = $('backendUrl');
 const backendSaved = $('backendSaved');
+const settingsCard = $('settingsCard');
+const settingsNumber = $('settingsNumber');
+const settingsMsg = $('settingsMsg');
+
+// Settings toggles: checkbox id -> settings key (backend /settings API).
+const SETTING_FIELDS = {
+  setChannelLink: 'channelLink',
+  setVoice: 'voice',
+  setAutoReply: 'autoReply',
+  setAutoStatus: 'autoStatus',
+  setAutoEmoji: 'autoEmoji',
+  setGroupWelcome: 'groupWelcome',
+  setAntiDelete: 'antiDelete',
+};
 
 let countdownTimer = null;
+let pairPollTimer = null;
+let pairedNumber = '';
+
+function setSettingsMsg(text, kind) {
+  settingsMsg.textContent = text;
+  settingsMsg.className = 'msg' + (kind ? ' ' + kind : '');
+}
+
+function fillSettings(s) {
+  for (const [id, key] of Object.entries(SETTING_FIELDS)) {
+    const el = $(id);
+    if (el) el.checked = s[key] === true;
+  }
+}
+
+function readSettingsForm() {
+  const out = {};
+  for (const [id, key] of Object.entries(SETTING_FIELDS)) {
+    const el = $(id);
+    if (el) out[key] = el.checked;
+  }
+  return out;
+}
+
+function showSettings(number) {
+  settingsCard.classList.remove('hidden');
+  if (number) settingsNumber.value = number;
+  if (number) loadSettings(number);
+}
+
+async function loadSettings(number) {
+  number = (number || '').replace(/\D/g, '');
+  if (number.length < 7 || number.length > 15) {
+    setSettingsMsg('Pehle upar apna paired number likhein.', 'err');
+    return;
+  }
+  setSettingsMsg('Settings load ho rahi hain…', '');
+  try {
+    const res = await fetch(backendUrl().replace(/\/$/, '') + '/settings?number=' + encodeURIComponent(number), { signal: AbortSignal.timeout(8000) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    fillSettings(data.settings || {});
+    setSettingsMsg('Settings load ho gayin — badal kar Save dabayein.', 'ok');
+  } catch (e) {
+    setSettingsMsg('Settings load nahi ho sakin: ' + e.message, 'err');
+  }
+}
+
+async function saveSettings() {
+  const number = settingsNumber.value.replace(/\D/g, '');
+  if (number.length < 7 || number.length > 15) {
+    setSettingsMsg('Sahi number likhein — country code ke saath, sirf digits.', 'err');
+    return;
+  }
+  setSettingsMsg('Save ho raha hai…', '');
+  try {
+    const res = await fetch(backendUrl().replace(/\/$/, '') + '/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ number, settings: readSettingsForm() }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    fillSettings(data.settings || {});
+    setSettingsMsg('Settings save ho gayin — foran lagoo ho gayi hain.', 'ok');
+  } catch (e) {
+    setSettingsMsg('Save nahi ho saka: ' + e.message, 'err');
+  }
+}
+
+// Pair hone ka wait: code milne ke baad har 5 second check karein —
+// jaise hi /status paired bataye, settings panel khol dein.
+function watchForPair(number) {
+  pairedNumber = number;
+  clearInterval(pairPollTimer);
+  pairPollTimer = setInterval(async () => {
+    try {
+      const res = await fetch(backendUrl().replace(/\/$/, '') + '/status', { signal: AbortSignal.timeout(8000) });
+      const data = await res.json();
+      if (data.paired) {
+        clearInterval(pairPollTimer);
+        checkServer();
+        showSettings(number);
+        setMsg('Paired ho gaya! ✓ Neeche apni Settings set kar lein.', 'ok');
+      }
+    } catch { /* keep polling */ }
+  }, 5000);
+}
 
 function backendUrl() {
   const saved = (localStorage.getItem('nawab_backend_url') || '').trim();
@@ -67,6 +170,9 @@ async function checkServer() {
     if (data.paired) {
       serverStatus.textContent = 'Paired ✓';
       serverStatus.className = 'pill ok';
+      // Agar number likha hua hai to settings panel dikhayein.
+      const n = (phoneInput.value || pairedNumber || '').replace(/\D/g, '');
+      if (n.length >= 7) showSettings(n);
     } else {
       serverStatus.textContent = 'Online — ready to pair';
       serverStatus.className = 'pill ok';
@@ -104,6 +210,7 @@ async function generate() {
     codeBox.classList.remove('hidden');
     setMsg('Code mil gaya! WhatsApp > Linked Devices me type karein.', 'ok');
     startCountdown();
+    watchForPair(number); // pair hote hi settings panel kholein
   } catch (e) {
     setMsg('Code nahi ban saka: ' + e.message, 'err');
   } finally {
@@ -131,6 +238,8 @@ $('saveBackend').addEventListener('click', () => {
   backendSaved.textContent = 'Saved: ' + v;
   checkServer();
 });
+$('loadSettingsBtn').addEventListener('click', () => loadSettings(settingsNumber.value));
+$('saveSettingsBtn').addEventListener('click', saveSettings);
 
 backendInput.value = backendUrl();
 if (backendUrl()) backendSaved.textContent = 'Saved: ' + backendUrl();

@@ -1,19 +1,22 @@
-package.json - Node 20 fix
-▼{9}
-▼dependencies: {4}
-@whiskeysockets/baileys: "^7.0.0"
-express: "^4.21.2"
-pino: "^9.3.2"
-qrcode-terminal: "^0.12.0"
-description: "NAWAB ZADA MD — own WhatsApp Multi-Device bot (Baileys). Pairing site + 1-server bot backend for testing. Unofficial — use a TEST number only."
-▼engines: {1}
-node: ">=20"
-main: "index.js"
-name: "nawab-zada-md"
-private: true
-▼scripts: {3}
-check: "node --check index.js && node --check commands.js && node --check app.js && echo ALL_SYNTAX_OK"
-dev: "node index.js"
-start: "node index.js"
-type: "commonjs"
-version: "0.1.0"
+{
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0",
+    "express": "^4.21.2",
+    "pino": "^9.3.2",
+    "qrcode-terminal": "^0.12.0"
+  },
+  "description": "NAWAB ZADA MD \u2014 own WhatsApp Multi-Device bot (Baileys). Pairing site + 1-server bot backend for testing. Unofficial \u2014 use a TEST number only.",
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "index.js",
+  "name": "nawab-zada-md",
+  "private": true,
+  "scripts": {
+    "check": "node --check index.js && node --check commands.js && node --check app.js && echo ALL_SYNTAX_OK",
+    "dev": "node index.js",
+    "start": "node index.js"
+  },
+  "type": "commonjs",
+  "version": "0.1.0"
+}

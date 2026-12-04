@@ -80,7 +80,7 @@ const {
   downloadMediaMessage,
 } = require('@whiskeysockets/baileys');
 
-const { parseCommand, handleCommand, BOT_NAME, VERSION, CHANNEL_FOOTER, isOwner, isBanned, jidDigits, shouldDeleteMessage, askAI } = require('./commands');
+const { parseCommand, handleCommand, BOT_NAME, VERSION, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption } = require('./commands');
 
 const PORT = Number(process.env.PORT || 3000);
 const BASE_SESSION_DIR = path.join(__dirname, 'session');
@@ -116,6 +116,10 @@ app.use((req, res, next) => {
 
 const DEFAULT_SETTINGS = {
   channelLink: true,  // channel link — LOCKED, hamesha ON (kabhi band nahi hota)
+  botName: 'Nawab Zada MD', // settings page se badalta hai — menu/list/alive/profile me ye naam dikhta hai
+  ownerName: '',      // Aapka naam — .alive/.profile/.owner me dikhta hai
+  ownerNumber: '',    // Aapka number — .owner isi ko dikhata hai (khaali = paired number)
+  tagline: 'Apna WhatsApp Multi-Device Bot', // menu header ke neeche wali line
   voice: true,        // voice note with .menu/.list + auto-replies
   autoReply: true,    // reply to plain non-command messages
   autoStatus: false,  // Auto Status Seen — status dekhein + react (default NO)
@@ -143,7 +147,7 @@ const DEFAULT_SETTINGS = {
 };
 // channelLink BOOL_KEYS me NAHI hai — use koi API/command band nahi kar sakta.
 const BOOL_KEYS = ['voice', 'autoReply', 'autoStatus', 'autoEmoji', 'groupWelcome', 'groupGoodbye', 'antiDelete', 'autoRead', 'antiViewOnce', 'antiLink', 'antiBadword', 'antiCall', 'aiAutoReply'];
-const STRING_KEYS = ['welcomeText', 'goodbyeText', 'statusReply', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode', 'prefix'];
+const STRING_KEYS = ['botName', 'ownerName', 'ownerNumber', 'tagline', 'welcomeText', 'goodbyeText', 'statusReply', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode', 'prefix'];
 const ARRAY_KEYS = ['banned', 'sudo'];
 const SETTING_KEYS = [...BOOL_KEYS, ...STRING_KEYS, ...ARRAY_KEYS];
 
@@ -159,6 +163,8 @@ function applySettingsPatch(current, incoming) {
     if (typeof incoming[k] === 'string') {
       if (k === 'mode') {
         if (incoming[k] === 'public' || incoming[k] === 'self') next[k] = incoming[k];
+      } else if (k === 'ownerNumber') {
+        next[k] = incoming[k].replace(/\D/g, '').slice(0, 15); // sirf digits
       } else {
         next[k] = incoming[k].slice(0, 500);
       }
@@ -223,12 +229,6 @@ function cleanNumber(raw) {
 function maskNumber(number) {
   const s = String(number || '');
   return s.length > 2 ? '****' + s.slice(-2) : '****';
-}
-
-function withChannelLink(text, settings) {
-  if (!settings.channelLink) return text;
-  if (text.includes('whatsapp.com/channel/')) return text;
-  return text + CHANNEL_FOOTER;
 }
 
 // ---------- rate limits (in-memory, 24h) ----------
@@ -300,7 +300,7 @@ async function handleStatus(session, msg) {
     const owner = msg.key.participant || null;
     if (owner) {
       try {
-        await sock.sendMessage(owner, { text: withChannelLink(replyText, settings) }, { quoted: msg });
+        await sock.sendMessage(owner, { text: replyText }, { quoted: msg });
       } catch (err) {
         log('auto-status reply failed:', err.message);
       }
@@ -310,40 +310,132 @@ async function handleStatus(session, msg) {
 }
 
 const AI_AUTOREPLY_PROMPT =
-  'You are a friendly WhatsApp assistant for the NAWAB ZADA MD bot. ' +
+  'You are a friendly WhatsApp assistant for the BOTNAME bot. ' +
   'Reply to the user\'s message below with a short, thoughtful, helpful answer ' +
   'in the SAME language the message is written in (Urdu, Roman Urdu, or English). ' +
   'Keep it to 1-3 short lines.\n\nUser message: ';
 
-// Plain (non-command) message ka jawab.
-// aiAutoReply ON ho to asal AI jawab (per-user key pehle, phir env key);
-// key nahi ya AI fail ho to greeting fallback (24h limit, autoReply on ho to);
-// aiAutoReply OFF ho to poori khamoshi — na AI jawab, na greeting.
+// Smart greeting/haal detection — LOCAL, koi API call nahi (owner order
+// 2026-12-04). Roman Urdu + English + Urdu script, case-insensitive.
+// Sirf chhote greeting messages par lagta hai (6 words ya kam) taake
+// "hi, mujhe gaana chahiye" jaisi requests AI tak pahunchein.
+// Returns reply text, ya null agar greeting/haal nahi hai.
+function localGreetingReply(text, senderName, botName) {
+  const t = String(text || '').trim().toLowerCase().replace(/[?!.,،]+$/g, '').trim();
+  if (!t) return null;
+  if (t.split(/\s+/).length > 6) return null;
+  const name = senderName ? `, ${senderName}` : '';
+  const menuHint = `.menu likhein — menu dekhne ke liye.`;
+  // 1) Haal puchna — pehle (kyunki "salam, kya haal hai" me dono hain).
+  if (/(kya haal hai|kia hal hai|kia haal hai|kesy ho|kese ho|kaisay ho|kaise ho|how are you|how r u|how are u|aur sunao|کیسے ہو|کیا حال ہے|حال کیسا ہے|کیا حال ہیں)/.test(t)) {
+    return `Main theek hoon, shukriya! 😊 Aap kaise hain${name}? ${menuHint}`;
+  }
+  // 2) Salam — "Assalam-o-Alaikum" ka jawab "Wa-Alaikum-Assalam".
+  if (/^(assalam[- ]?o[- ]?alaikum|assalamu alaikum|salam|aoa|السلام علیکم|سلام)/.test(t)) {
+    return `Wa-Alaikum-Assalam${name}! 👋 Main *${botName}* hoon. ${menuHint}`;
+  }
+  // 3) Hi / hello / hey — friendly "Jee" style greeting.
+  if (/^(hi+|hello+|hey+|helo+|hii+|hy)\b/.test(t)) {
+    return `Jee, Assalam-o-Alaikum${name}! 👋 Main *${botName}* hoon. ${menuHint}`;
+  }
+  return null;
+}
+
+// Plain (non-command) message ka jawab — kabhi channel link NAHI
+// (owner order 2026-12-04: auto-replies clean text only, har message
+// ke saath link nahi). Order:
+//  1) Greeting/haal — local, foran sahi jawab (koi API nahi).
+//  2) aiAutoReply ON ho to asal AI jawab (per-user key pehle, phir env key).
+//  3) Sirf autoReply ON ho (AI off/fail) to short polite reply (24h limit).
+// Dono OFF hon to poori khamoshi — na AI jawab, na greeting.
 // Commands is se mutasir nahi hote (wo upar handle ho chuke hain).
 // Returns true agar kuch bheja gaya.
 async function handlePlainMessage(session, msg, text, number) {
   const sock = session.sock;
   const settings = session.settings;
   const jid = msg.key.remoteJid;
-  if (!settings.aiAutoReply) return false;
-  const ai = await askAI({ env, settings }, AI_AUTOREPLY_PROMPT + text);
-  if (ai.ok) {
-    await sock.sendMessage(jid, { text: withChannelLink(ai.text, settings) }, { quoted: msg });
-    return true;
+  const botName = (settings.botName || '').trim() || 'Nawab Zada MD';
+  const senderName = (msg.pushName || '').replace(/[\r\n]/g, ' ').trim().slice(0, 40);
+  const sendVoice = async () => {
+    if (!settings.voice) return;
+    const fwdCtx = number ? forwardContextInfo(await getChannelForward(number)) : null;
+    await sendVoiceNote(sock, jid, fwdCtx);
+  };
+  // 1) Smart greeting/haal — koi auto-reply ON ho to foran sahi jawab.
+  if (settings.autoReply || settings.aiAutoReply) {
+    const local = localGreetingReply(text, senderName, botName);
+    if (local) {
+      await sock.sendMessage(jid, { text: local }, { quoted: msg });
+      await sendVoice();
+      return true;
+    }
   }
-  // Key nahi ya AI fail — greeting fallback (24h limit), kabhi fake AI nahi.
+  // 2) AI auto-reply — clean text, NO channel link.
+  if (settings.aiAutoReply) {
+    const prompt = AI_AUTOREPLY_PROMPT.replace('BOTNAME', botName) + text;
+    const ai = await askAI({ env, settings }, prompt);
+    if (ai.ok) {
+      await sock.sendMessage(jid, { text: ai.text }, { quoted: msg });
+      return true;
+    }
+    // AI fail — neeche polite fallback (autoReply on ho to), kabhi fake AI nahi.
+  }
+  // 3) Polite fallback — 24h me ek chat ko ek dafa (shouldGreet).
   if (settings.autoReply && shouldGreet(session, jid)) {
     const greeting =
-      `Assalam-o-Alaikum! 👋 Main *${BOT_NAME}* hoon.\n` +
+      `Assalam-o-Alaikum${senderName ? ', ' + senderName : ''}! 👋 Main *${botName}* hoon.\n` +
       `.menu likhein — menu, sticker aur baaki features dekhne ke liye.`;
-    await sock.sendMessage(jid, { text: withChannelLink(greeting, settings) }, { quoted: msg });
-    if (settings.voice) {
-      const fwdCtx = number ? forwardContextInfo(await getChannelForward(number)) : null;
-      await sendVoiceNote(sock, jid, fwdCtx);
-    }
+    await sock.sendMessage(jid, { text: greeting }, { quoted: msg });
+    await sendVoice();
     return true;
   }
   return false;
+}
+
+// On-pairing auto welcome (owner order 2026-12-04): number pair hote hi
+// bot owner ki apni inbox (self-chat, number@s.whatsapp.net) me welcome
+// text + .list-style share (logo image channel-forwarded + menu) bhejta
+// hai. Sirf ek dafa per pairing — marker file session/<number>/
+// welcomed.json rokta hai ke restart par dobara na jaye. Logout par
+// session dir delete hoti hai, to naye pair par phir se bhejta hai.
+async function sendPairWelcome(session, number) {
+  const marker = path.join(sessionDir(number), 'welcomed.json');
+  try {
+    if (fs.existsSync(marker)) return; // pehle hi bhej chuke
+    fs.mkdirSync(sessionDir(number), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString() }));
+  } catch (err) {
+    log('pair welcome marker failed:', err.message);
+    return;
+  }
+  const settings = session.settings || {};
+  const botName = (settings.botName || '').trim() || 'Nawab Zada MD';
+  const tagline = (settings.tagline || '').trim() || 'Apna WhatsApp Multi-Device Bot';
+  const selfJid = number + '@s.whatsapp.net';
+  const sock = session.sock;
+  if (!sock) return;
+  try {
+    await sock.sendMessage(selfJid, {
+      text:
+        `Assalam-o-Alaikum! 👋 Aapka bot *${botName}* pair ho gaya hai. ✅\n` +
+        `${tagline}\n\n` +
+        `Kisi bhi chat me .menu likhein — menu, sticker aur baaki features dekhne ke liye.`,
+    });
+    // .list-style share: logo image (channel-forwarded) + caption + menu.
+    const fwdCtx = forwardContextInfo(await getChannelForward(number));
+    const posterPath = path.join(__dirname, 'channel-poster.webp');
+    if (fs.existsSync(posterPath)) {
+      const imgPayload = { image: fs.readFileSync(posterPath), caption: buildListCaption({ settings }) };
+      if (fwdCtx) imgPayload.contextInfo = fwdCtx;
+      await sock.sendMessage(selfJid, imgPayload);
+    }
+    const menuPayload = { text: buildMenu({ startedAt: serverStartedAt, settings, senderName: '' }) };
+    if (fwdCtx) menuPayload.contextInfo = fwdCtx;
+    await sock.sendMessage(selfJid, menuPayload);
+    log('pair welcome sent to', maskNumber(number));
+  } catch (err) {
+    log('pair welcome send failed:', err.message);
+  }
 }
 
 // ---------- sessions: one socket per paired number ----------
@@ -550,9 +642,15 @@ async function startSocket(number) {
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect } = update;
     if (connection) {
+      const wasOpen = session.state === 'open';
       session.state = connection === 'open' ? 'open' : connection;
       log('connection', maskNumber(number) + ':', connection);
-      if (connection === 'open') armScheduled(number);
+      if (connection === 'open') {
+        armScheduled(number);
+        // Pairing-complete welcome — sirf pehli dafa open hone par
+        // (sendPairWelcome khud marker file se dobara bhejna rokta hai).
+        if (!wasOpen) sendPairWelcome(session, number).catch((err) => log('pair welcome failed:', err.message));
+      }
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -605,14 +703,13 @@ async function startSocket(number) {
       if (action === 'add') {
         text = session.settings.welcomeText
           ? session.settings.welcomeText.replaceAll('{user}', names)
-          : `Welcome ${names}! 👋 ${BOT_NAME} me khushamdeed. .menu likhein.`;
+          : `Welcome ${names}! 👋 ${(session.settings.botName || '').trim() || 'Nawab Zada MD'} me khushamdeed. .menu likhein.`;
       } else if (action === 'remove') {
         text = session.settings.goodbyeText
           ? session.settings.goodbyeText.replaceAll('{user}', names)
           : `Allah Hafiz ${names}.`;
       }
       if (text) {
-        text = withChannelLink(text, session.settings);
         await sock.sendMessage(id, { text, mentions: participants });
       }
     } catch (err) {
@@ -754,19 +851,59 @@ async function onMessage(number, msg) {
   if (isGroup && !parsed && !msg.key.fromMe) {
     const reason = shouldDeleteMessage(settings, isGroup, text);
     if (reason) {
-      try {
-        await sock.sendMessage(jid, {
-          delete: { remoteJid: jid, fromMe: false, id: msg.key.id, participant: msg.key.participant },
-        });
-      } catch (err) {
-        log('safety delete failed:', err.message);
-      }
-      if (warnOnce(session, `${jid}:${senderJid}:${reason}`)) {
-        const warnText = reason === 'link'
-          ? `⚠️ @${jidDigits(senderJid)} — is group me links allow nahi hain.`
-          : `⚠️ @${jidDigits(senderJid)} — ghalat zubaan use na karein.`;
+      const deleteMsg = async () => {
         try {
-          await sock.sendMessage(jid, { text: warnText, mentions: [senderJid] });
+          await sock.sendMessage(jid, {
+            delete: { remoteJid: jid, fromMe: false, id: msg.key.id, participant: msg.key.participant },
+          });
+        } catch (err) {
+          log('safety delete failed:', err.message);
+        }
+      };
+      if (reason === 'link') {
+        // Anti-link warn-then-kick (owner order 2026-12-04):
+        // - Sirf member par lagoo — admin ya owner ke links par kuch nahi.
+        // - Pehli ghalti: message delete + warning (dobara bheja to remove).
+        // - Dusri ghalti: group se remove — SIRF tab jab bot khud group
+        //   admin ho; bot admin na ho to sirf warning, kabhi remove ki
+        //   koshish nahi. Offenses per-group per-user, in-memory map.
+        let senderAdmin = false;
+        let botAdmin = false;
+        try {
+          const meta = await sock.groupMetadata(jid);
+          senderAdmin = partIsAdmin(meta, senderJid);
+          botAdmin = botIsAdmin(meta, number);
+        } catch { /* metadata na mile to warn-only, kabhi remove nahi */ }
+        if (senderAdmin || isOwner(ownerCtx)) return;
+        await deleteMsg();
+        const offenses = session.linkOffenses || (session.linkOffenses = new Map());
+        const key = `${jid}:${senderJid}`;
+        const n = (offenses.get(key) || 0) + 1;
+        offenses.set(key, n);
+        try {
+          if (n >= 2) {
+            if (botAdmin) {
+              try {
+                await sock.groupParticipantsUpdate(jid, [senderJid], 'remove');
+                await sock.sendMessage(jid, { text: `🚫 @${jidDigits(senderJid)} ko dobara link bhejne par group se nikaal diya gaya.`, mentions: [senderJid] });
+              } catch (err) {
+                log('antilink kick failed:', err.message);
+                await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — dobara link bheja hai, lekin remove nahi ho saka (bot ko group admin banao).`, mentions: [senderJid] });
+              }
+            } else {
+              await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — dobara link bheja hai. Bot group admin nahi hai, is liye remove nahi kar saka.`, mentions: [senderJid] });
+            }
+          } else {
+            await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — is group me links allow nahi hain. Dobara link bheja to group se nikaal diya jayega.`, mentions: [senderJid] });
+          }
+        } catch { /* warning bhi na ja sake to bhi delete ho chuka */ }
+        return;
+      }
+      // Badword: pehle jaisa — delete + 24h me ek warning.
+      await deleteMsg();
+      if (warnOnce(session, `${jid}:${senderJid}:${reason}`)) {
+        try {
+          await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — ghalat zubaan use na karein.`, mentions: [senderJid] });
         } catch { /* ignore */ }
       }
       return;
@@ -781,6 +918,7 @@ async function onMessage(number, msg) {
       args: parsed.args,
       rawArgs: parsed.rawArgs,
       sender: senderJid,
+      senderName: (msg.pushName || '').replace(/[\r\n]/g, ' ').trim().slice(0, 40),
       isGroup,
       env,
       settings,
@@ -811,7 +949,10 @@ async function onMessage(number, msg) {
       // .menu/.list/.help ka text bhi channel se forwarded dikhe.
       const isList = ['menu', 'list', 'help'].includes(parsed.command);
       const fwdCtx = isList ? forwardContextInfo(await getChannelForward(number)) : null;
-      const payload = { text: withChannelLink(reply, settings) };
+      // Command ka text jawab — clean text, NO channel link (owner order
+      // 2026-12-04: link sirf .list poster caption, media captions aur
+      // voice note ke saath; har message ke saath nahi).
+      const payload = { text: reply };
       if (fwdCtx) payload.contextInfo = fwdCtx;
       await sock.sendMessage(jid, payload, { quoted: msg });
       // Voice note under .menu / .list (and .help) when enabled — bhi
@@ -1017,4 +1158,4 @@ app.listen(PORT, () => {
 
 // Tests ke liye export (server phir bhi chalu hota hai — test process
 // end par process.exit karta hai).
-module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, _sessions: sessions };
+module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, localGreetingReply, sendPairWelcome, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, _sessions: sessions };

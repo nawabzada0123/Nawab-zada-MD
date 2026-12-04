@@ -92,8 +92,24 @@ select:focus { outline: 2px solid var(--gold); }
 .features { list-style: none; line-height: 1.9; font-size: 14px; }
 .adv { margin-top: 12px; font-size: 14px; }
 .adv summary { cursor: pointer; color: var(--gold); }
-.toggles { margin: 12px 0 4px; }
-.toggles label { display: flex; gap: 8px; align-items: center; margin: 10px 0; font-size: 15px; cursor: pointer; }
-.toggles input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--gold); flex: none; }
+/* Yes/No segmented toggles — do button, ek choice (checkbox nahi). */
+.yn {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 12px 0; border-bottom: 1px solid var(--border);
+}
+.yn-label { font-size: 15px; line-height: 1.4; }
+.yn-btns { display: flex; gap: 0; flex: none; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.yn-btn {
+  background: rgba(255, 255, 255, .05); color: var(--muted);
+  border: none; padding: 8px 16px; font-size: 14px; font-weight: 700; cursor: pointer;
+}
+.yn-btn + .yn-btn { border-left: 1px solid var(--border); }
+.yn-btn.on { background: var(--gold); color: #0b1020; }
+.yn-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.lock-note {
+  background: var(--gold-soft); border: 1px solid var(--gold);
+  border-radius: 10px; padding: 10px 12px; margin: 14px 0 4px;
+  font-size: 14px; line-height: 1.5; color: var(--gold);
+}
 .foot { text-align: center; color: var(--muted); font-size: 13px; line-height: 1.6; }
 code { background: rgba(255, 255, 255, .1); padding: 1px 6px; border-radius: 6px; }

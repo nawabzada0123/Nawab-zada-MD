@@ -28,32 +28,65 @@ const settingsCard = $('settingsCard');
 const settingsNumber = $('settingsNumber');
 const settingsMsg = $('settingsMsg');
 
-// Settings toggles: checkbox id -> settings key (backend /settings API).
+// Yes/No segmented toggles: setting key -> container element id.
 // channelLink yahan NAHI hai — wo LOCKED hai (hamesha ON), koi toggle nahi.
-const SETTING_FIELDS = {
-  setVoice: 'voice',
-  setAutoReply: 'autoReply',
-  setAutoStatus: 'autoStatus',
-  setAiAutoReply: 'aiAutoReply',
-  setAutoEmoji: 'autoEmoji',
-  setGroupWelcome: 'groupWelcome',
-  setGroupGoodbye: 'groupGoodbye',
-  setAutoRead: 'autoRead',
-  setAntiDelete: 'antiDelete',
-  setAntiViewOnce: 'antiViewOnce',
-  setAntiLink: 'antiLink',
-  setAntiBadword: 'antiBadword',
-  setAntiCall: 'antiCall',
+const TOGGLE_FIELDS = {
+  autoEmoji: 'ynAutoEmoji',
+  autoStatus: 'ynAutoStatus',
+  autoReply: 'ynAutoReply',
+  aiAutoReply: 'ynAiAutoReply',
+  voice: 'ynVoice',
+  autoRead: 'ynAutoRead',
+  groupWelcome: 'ynGroupWelcome',
+  groupGoodbye: 'ynGroupGoodbye',
+  antiDelete: 'ynAntiDelete',
+  antiViewOnce: 'ynAntiViewOnce',
+  antiLink: 'ynAntiLink',
+  antiBadword: 'ynAntiBadword',
+  antiCall: 'ynAntiCall',
 };
+
+// Toggle state — backend DEFAULT_SETTINGS jaisi defaults, taake Load se
+// pehle bhi buttons sahi dikhein (Auto Status Seen default NO hai).
+const toggleState = {
+  autoEmoji: true,
+  autoStatus: false,
+  autoReply: true,
+  aiAutoReply: true,
+  voice: true,
+  autoRead: false,
+  groupWelcome: true,
+  groupGoodbye: true,
+  antiDelete: true,
+  antiViewOnce: false,
+  antiLink: false,
+  antiBadword: false,
+  antiCall: false,
+};
+
+function setToggle(key, value) {
+  toggleState[key] = value === true;
+  const box = $(TOGGLE_FIELDS[key]);
+  if (!box) return;
+  for (const btn of box.querySelectorAll('.yn-btn')) {
+    const on = (btn.dataset.val === 'yes') === toggleState[key];
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
 
 // Text fields: input id -> settings key.
 const TEXT_FIELDS = {
-  setStatusReply: 'statusReply',
+  setBotName: 'botName',
+  setOwnerName: 'ownerName',
+  setOwnerNumber: 'ownerNumber',
   setWelcomeText: 'welcomeText',
+  setStatusReply: 'statusReply',
+  setPrefix: 'prefix',
+  setTagline: 'tagline',
   setGoodbyeText: 'goodbyeText',
   setAiApiUrl: 'aiApiUrl',
   setAiModel: 'aiModel',
-  setPrefix: 'prefix',
 };
 // Mode select (public/self) — string setting, toggle nahi.
 const MODE_FIELD = 'setMode';
@@ -71,9 +104,8 @@ function setSettingsMsg(text, kind) {
 }
 
 function fillSettings(s) {
-  for (const [id, key] of Object.entries(SETTING_FIELDS)) {
-    const el = $(id);
-    if (el) el.checked = s[key] === true;
+  for (const [key] of Object.entries(TOGGLE_FIELDS)) {
+    if (key in s) setToggle(key, s[key] === true);
   }
   for (const [id, key] of Object.entries(TEXT_FIELDS)) {
     const el = $(id);
@@ -81,6 +113,8 @@ function fillSettings(s) {
     // AI URL/Model: saved value na ho to env default prefill karein.
     if (key === 'aiApiUrl') el.value = s[key] || envDefaults.aiApiUrl || '';
     else if (key === 'aiModel') el.value = s[key] || envDefaults.aiModel || '';
+    else if (key === 'botName') el.value = s[key] || 'Nawab Zada MD';
+    else if (key === 'tagline') el.value = s[key] || 'Apna WhatsApp Multi-Device Bot';
     else el.value = s[key] || '';
   }
   const modeEl = $(MODE_FIELD);
@@ -96,10 +130,7 @@ function fillSettings(s) {
 
 function readSettingsForm() {
   const out = {};
-  for (const [id, key] of Object.entries(SETTING_FIELDS)) {
-    const el = $(id);
-    if (el) out[key] = el.checked;
-  }
+  for (const key of Object.keys(TOGGLE_FIELDS)) out[key] = toggleState[key] === true;
   for (const [id, key] of Object.entries(TEXT_FIELDS)) {
     const el = $(id);
     if (el) out[key] = el.value.trim().slice(0, 500);
@@ -276,6 +307,17 @@ async function generate() {
 }
 
 genBtn.addEventListener('click', generate);
+// Yes/No segmented buttons — ek click se toggle state badalta hai.
+settingsCard.addEventListener('click', (e) => {
+  const btn = e.target.closest('.yn-btn');
+  if (!btn) return;
+  const box = btn.closest('.yn');
+  if (!box) return;
+  const key = Object.keys(TOGGLE_FIELDS).find((k) => TOGGLE_FIELDS[k] === box.id);
+  if (key) setToggle(key, btn.dataset.val === 'yes');
+});
+// Defaults paint karein (Load se pehle bhi sahi dikhein).
+for (const key of Object.keys(TOGGLE_FIELDS)) setToggle(key, toggleState[key]);
 phoneInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') generate(); });
 $('copyBtn').addEventListener('click', async () => {
   try {

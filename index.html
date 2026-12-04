@@ -11,7 +11,7 @@
   <main class="wrap">
     <header class="hero">
       <div class="logo">NZ</div>
-      <h1>NAWAB ZADA <span>MD</span></h1>
+      <h1>NAWAB ZADA <span>MD BOT</span></h1>
       <p class="tag">Apna WhatsApp Multi-Device Bot — Pairing Portal</p>
     </header>
 
@@ -46,26 +46,120 @@
         <button id="loadSettingsBtn" class="btn small">Load Settings</button>
         <span class="muted tiny">Pehle Load dabayein, phir badlein, phir Save.</span>
       </div>
-      <div class="toggles">
-        <label><input type="checkbox" id="setAutoStatus"> 👀 Auto Status Seen (status dekhein + react)</label>
-      </div>
-      <label for="setStatusReply">💬 Auto Status Reply (status par ye jawab jayega)</label>
+
+      <h3>🏷️ Apni Pehchan / Apna Bot</h3>
+      <p class="muted">Ye aapki pehchan hai — bot aapke naam se dikhega. Jo likhein ge, wahi menu, .alive aur .profile me nazar aayega.</p>
+      <label for="setBotName">Bot ka Naam</label>
+      <input id="setBotName" type="text" placeholder="Nawab Zada MD" autocomplete="off" maxlength="60">
+      <label for="setOwnerName">Aapka Naam (owner display name)</label>
+      <input id="setOwnerName" type="text" placeholder="Masalan: Nawab Zada" autocomplete="off" maxlength="60">
+      <label for="setOwnerNumber">Aapka Number (owner number — .owner me dikhega)</label>
+      <input id="setOwnerNumber" type="tel" inputmode="numeric" placeholder="923001234567" autocomplete="off">
+      <label for="setWelcomeText">Welcome message (group)</label>
+      <input id="setWelcomeText" type="text" placeholder="Welcome {user}! 👋" autocomplete="off">
+      <label for="setStatusReply">💬 Status Reply text (status par ye jawab jayega)</label>
       <input id="setStatusReply" type="text" placeholder="Masalan: Mashallah ❤️" autocomplete="off">
-      <p class="muted tiny">Khaali chhodein to status par koi jawab nahi jayega. Sirf tab kaam karta hai jab Auto Status Seen ON ho.</p>
-      <div class="toggles">
-        <label><input type="checkbox" id="setAiAutoReply"> 🤖 AI Auto Reply (plain messages ka AI jawab)</label>
-        <label><input type="checkbox" id="setVoice"> 🎙️ Voice note (.menu / .list par)</label>
-        <label><input type="checkbox" id="setAutoReply"> 🤖 Auto-reply (aam messages ka greeting jawab)</label>
-        <label><input type="checkbox" id="setAutoEmoji"> 🎨 Auto-emoji (har message par random emoji react)</label>
-        <label><input type="checkbox" id="setGroupWelcome"> 👋 Group welcome</label>
-        <label><input type="checkbox" id="setGroupGoodbye"> 👋 Group goodbye</label>
-        <label><input type="checkbox" id="setAutoRead"> 📖 Auto-read (messages parhe hue mark)</label>
-        <label><input type="checkbox" id="setAntiDelete"> 🗑️ Anti-delete</label>
-        <label><input type="checkbox" id="setAntiViewOnce"> 👁️ Anti-viewonce</label>
-        <label><input type="checkbox" id="setAntiLink"> 🔗 Anti-link (group me links delete)</label>
-        <label><input type="checkbox" id="setAntiBadword"> 🤬 Anti-badword (group me gandi zubaan delete)</label>
-        <label><input type="checkbox" id="setAntiCall"> 📵 Anti-call (incoming calls reject)</label>
-        <!-- Neeche aur toggles add kar sakte hain -->
+      <p class="muted tiny">Khaali chhodein to status par koi jawab nahi jayega. Sirf tab kaam karta hai jab Auto Status Seen ON (Yes) ho.</p>
+      <label for="setPrefix">🔤 Command Prefix (ek symbol, jaise . ! # /)</label>
+      <input id="setPrefix" type="text" placeholder="." maxlength="1" autocomplete="off">
+      <p class="muted tiny">Default <strong>.</strong> hai — badal kar Save dabayein. Commands phir usi symbol se chalengi (masalan !menu).</p>
+      <label for="setTagline">✨ Bot Tagline / short intro line</label>
+      <input id="setTagline" type="text" placeholder="Apna WhatsApp Multi-Device Bot" autocomplete="off" maxlength="100">
+
+      <h3>⚙️ Main Settings</h3>
+      <div class="yn" id="ynAutoEmoji">
+        <span class="yn-label">🎨 Har message par Auto Emoji Send</span>
+        <div class="yn-btns" role="group" aria-label="Har message par Auto Emoji Send">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAutoStatus">
+        <span class="yn-label">👀 Auto Status Seen</span>
+        <div class="yn-btns" role="group" aria-label="Auto Status Seen">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAutoReply">
+        <span class="yn-label">🤖 Auto Reply Message (aam messages ka greeting jawab)</span>
+        <div class="yn-btns" role="group" aria-label="Auto Reply Message">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAiAutoReply">
+        <span class="yn-label">🤖 AI Auto Reply (plain messages ka AI jawab)</span>
+        <div class="yn-btns" role="group" aria-label="AI Auto Reply">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <p class="lock-note">🔒 📢 Channel link: hamesha ON hai (locked) — ye kabhi band nahi hota.</p>
+
+      <h3>⚙️ Aur Settings</h3>
+      <div class="yn" id="ynVoice">
+        <span class="yn-label">🎙️ Voice note (.menu / .list par)</span>
+        <div class="yn-btns" role="group" aria-label="Voice note">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAutoRead">
+        <span class="yn-label">📖 Auto-read (messages parhe hue mark)</span>
+        <div class="yn-btns" role="group" aria-label="Auto-read">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynGroupWelcome">
+        <span class="yn-label">👋 Group welcome</span>
+        <div class="yn-btns" role="group" aria-label="Group welcome">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynGroupGoodbye">
+        <span class="yn-label">👋 Group goodbye</span>
+        <div class="yn-btns" role="group" aria-label="Group goodbye">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAntiDelete">
+        <span class="yn-label">🗑️ Anti-delete</span>
+        <div class="yn-btns" role="group" aria-label="Anti-delete">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAntiViewOnce">
+        <span class="yn-label">👁️ Anti-viewonce</span>
+        <div class="yn-btns" role="group" aria-label="Anti-viewonce">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAntiLink">
+        <span class="yn-label">🔗 Anti-link (group me links delete)</span>
+        <div class="yn-btns" role="group" aria-label="Anti-link">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAntiBadword">
+        <span class="yn-label">🤬 Anti-badword (group me gandi zubaan delete)</span>
+        <div class="yn-btns" role="group" aria-label="Anti-badword">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
+      </div>
+      <div class="yn" id="ynAntiCall">
+        <span class="yn-label">📵 Anti-call (incoming calls reject)</span>
+        <div class="yn-btns" role="group" aria-label="Anti-call">
+          <button type="button" class="yn-btn" data-val="yes">Yes</button>
+          <button type="button" class="yn-btn" data-val="no">No</button>
+        </div>
       </div>
 
       <h3>🤖 AI Connect (optional)</h3>
@@ -82,8 +176,6 @@
 
       <h3>💬 Apne Messages</h3>
       <p class="muted">In messages ko apne hisaab se likhein — {user} likhein to member ka naam aa jayega.</p>
-      <label for="setWelcomeText">Welcome message (group)</label>
-      <input id="setWelcomeText" type="text" placeholder="Welcome {user}! 👋" autocomplete="off">
       <label for="setGoodbyeText">Goodbye message (group)</label>
       <input id="setGoodbyeText" type="text" placeholder="Allah Hafiz {user}." autocomplete="off">
 
@@ -92,10 +184,6 @@
         <option value="public">Public — sab commands use kar sakte hain</option>
         <option value="self">Self — sirf owner commands use kar sakta hai</option>
       </select>
-
-      <label for="setPrefix">🔤 Command Prefix (ek symbol, jaise . ! # /)</label>
-      <input id="setPrefix" type="text" placeholder="." maxlength="1" autocomplete="off">
-      <p class="muted tiny">Default <strong>.</strong> hai — badal kar Save dabayein. Commands phir usi symbol se chalengi (masalan !menu).</p>
 
       <button id="saveSettingsBtn" class="btn big">Save Settings</button>
       <p id="settingsMsg" class="msg" role="status"></p>

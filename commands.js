@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.2.0';
+const VERSION = '4.3.0';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -87,6 +87,7 @@ const COMMANDS = [
   { cmd: 'slots', cat: 'GAME', desc: 'slot machine — 3 ek jaise = jeet' },
   { cmd: 'joke', cat: 'GAME', desc: 'random joke (free)' },
   { cmd: 'trivia', cat: 'GAME', desc: 'ek sawal — trivia (A/B/C/D)' },
+  { cmd: 'rps', cat: 'GAME', desc: '<rock/paper/scissors> — bot ke saath khelein' },
   // GROUP
   { cmd: 'kick', cat: 'GROUP', desc: 'member nikaalein (admin)' },
   { cmd: 'promote', cat: 'GROUP', desc: 'admin banayein (admin)' },
@@ -100,6 +101,8 @@ const COMMANDS = [
   { cmd: 'tagall', cat: 'GROUP', desc: 'sab ko tag karein (admin)' },
   { cmd: 'members', cat: 'GROUP', desc: 'group members ki list' },
   { cmd: 'groupinfo', cat: 'GROUP', desc: 'group ki poori info' },
+  { cmd: 'poll', cat: 'GROUP', desc: '<sawal> | <opt1> | <opt2> — group poll' },
+  { cmd: 'admins', cat: 'GROUP', desc: 'group admins ki list' },
   { cmd: 'warn', cat: 'GROUP', desc: '<user> — warning dein (admin, 3 = kick)' },
   { cmd: 'unwarn', cat: 'GROUP', desc: '<user> — warning hatayein (admin)' },
   { cmd: 'warnlist', cat: 'GROUP', desc: 'warnings ki list (admin)' },
@@ -110,6 +113,7 @@ const COMMANDS = [
   { cmd: 'tourl', cat: 'UTILITY', desc: 'replied media ka link' },
   { cmd: 'weather', cat: 'UTILITY', desc: '<city> — mausam' },
   { cmd: 'uptime', cat: 'UTILITY', desc: 'bot kitni der se online hai' },
+  { cmd: 'time', cat: 'UTILITY', desc: 'aaj ki tareekh + time (PKT)' },
   { cmd: 'ping2', cat: 'UTILITY', desc: 'speed check (2)' },
   { cmd: 'id', cat: 'UTILITY', desc: 'chat / user ID' },
   { cmd: 'rmbg', cat: 'UTILITY', desc: 'background remove (key chahiye)' },
@@ -1807,6 +1811,13 @@ async function handleCommand(ctx) {
     case 'uptime':
       return `⏱️ *${BOT_NAME} uptime:*\n${formatUptime(Date.now() - (ctx.startedAt || Date.now()))}`;
 
+    case 'time': {
+      const now = new Date();
+      const date = now.toLocaleDateString('en-GB', { timeZone: 'Asia/Karachi', weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
+      const time = now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Karachi', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+      return `🕐 *Aaj:* ${date}\n⏰ *Time (PKT):* ${time}`;
+    }
+
     case 'id':
       return `🆔 *Chat:* ${replyJid}\n👤 *Aap:* ${sender}`;
 
@@ -2242,6 +2253,18 @@ async function handleCommand(ctx) {
         : `❌ *Ghalat!* Sahi jawab: ${'ABCD'[q.a]}) ${q.opts[q.a]}`;
     }
 
+    case 'rps': {
+      const pick = (args[0] || '').toLowerCase();
+      const map = { rock: '🪨 Rock', stone: '🪨 Rock', paper: '📄 Paper', scissors: '✂️ Scissors', scissor: '✂️ Scissors' };
+      const key = Object.keys(map).find((k) => k === pick) || null;
+      if (!key) return 'Khelein: .rps rock / .rps paper / .rps scissors';
+      const mine = ['rock', 'paper', 'scissors'][Math.floor(Math.random() * 3)];
+      const you = key === 'stone' ? 'rock' : key === 'scissor' ? 'scissors' : key;
+      const beats = { rock: 'scissors', paper: 'rock', scissors: 'paper' };
+      const result = you === mine ? '🤝 Barabar!' : beats[you] === mine ? '🎉 Aap jeet gaye!' : '😅 Bot jeet gaya!';
+      return `✊✋✌️ *Rock–Paper–Scissors*\nAap: ${map[you]}\nBot: ${map[mine]}\n\n${result}`;
+    }
+
     // ---------- UTILITY ----------
     case 'sticker': {
       const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
@@ -2639,6 +2662,34 @@ async function handleCommand(ctx) {
       return lines.join('\n');
     }
 
+    case 'poll': {
+      if (!ctx.isGroup) return 'Ye command sirf group me chalti hai.';
+      const parts = (rawArgs || '').split('|').map((s) => s.trim()).filter(Boolean);
+      const question = parts[0] || '';
+      const options = parts.slice(1);
+      if (!question || options.length < 2 || options.length > 12) {
+        return 'Sahi likhein: .poll Sawal | Option 1 | Option 2 (kam se kam 2 options)';
+      }
+      try {
+        await sock.sendMessage(replyJid, {
+          poll: { name: question.slice(0, 200), values: options.slice(0, 12).map((o) => o.slice(0, 100)), selectableCount: 1 },
+        }, { quoted: msg });
+        return null; // poll already sent
+      } catch (err) {
+        console.error('[poll] failed:', err.message);
+        return 'Poll nahi ban saka. Dobara try karein.';
+      }
+    }
+
+    case 'admins': {
+      if (!ctx.isGroup) return 'Ye command sirf group me chalti hai.';
+      const meta = await groupMeta(sock, replyJid);
+      if (!meta) return 'Group ki info nahi mil saki. Dobara try karein.';
+      const admins = (meta.participants || []).filter((p) => p.admin === 'admin' || p.admin === 'superadmin');
+      if (!admins.length) return 'Is group me koi admin nahi mila.';
+      return `👑 *Group Admins (${admins.length}):*\n` + admins.map((p, i) => `${i + 1}. @${jidDigits(p.id)}${p.admin === 'superadmin' ? ' (Creator)' : ''}`).join('\n');
+    }
+
     case 'tagall': {
       if (!ctx.isGroup) return 'Ye command sirf group me chalti hai.';
       try {
@@ -2908,7 +2959,7 @@ async function handleCommand(ctx) {
     }
 
     default:
-      return `Ye command nahi mili: .${command}\nCommands dekhne ke liye .menu likhein.`;
+      return 'Ye command nahi mili. .menu likhein — poori list ke liye.';
   }
 }
 

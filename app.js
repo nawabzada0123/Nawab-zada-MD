@@ -22,8 +22,6 @@ const codeBox = $('codeBox');
 const codeText = $('codeText');
 const countdownEl = $('countdown');
 const serverStatus = $('serverStatus');
-const backendInput = $('backendUrl');
-const backendSaved = $('backendSaved');
 const settingsCard = $('settingsCard');
 const settingsNumber = $('settingsNumber');
 const settingsMsg = $('settingsMsg');
@@ -47,12 +45,13 @@ const TOGGLE_FIELDS = {
 };
 
 // Toggle state — backend DEFAULT_SETTINGS jaisi defaults, taake Load se
-// pehle bhi buttons sahi dikhein (Auto Status Seen default NO hai).
+// pehle bhi buttons sahi dikhein (Auto Status Seen default NO hai;
+// autoReply/aiAutoReply default OFF hain — owner order 2026-12-04).
 const toggleState = {
   autoEmoji: true,
   autoStatus: false,
-  autoReply: true,
-  aiAutoReply: true,
+  autoReply: false,
+  aiAutoReply: false,
   voice: true,
   autoRead: false,
   groupWelcome: true,
@@ -211,17 +210,17 @@ function watchForPair(number) {
       if (data.paired) {
         clearInterval(pairPollTimer);
         checkServer();
-        showSettings(number);
-        setMsg('Paired ho gaya! ✓ Neeche apni Settings set kar lein.', 'ok');
+        // Settings web par NAHI khulti (owner order 2026-12-04) — bot
+        // inbox me settings link bhejta hai, wahan se set karein.
+        setMsg('Paired ho gaya! ✓ Apne WhatsApp inbox me settings link check karein.', 'ok');
       }
     } catch { /* keep polling */ }
   }, 5000);
 }
 
 function backendUrl() {
-  const saved = (localStorage.getItem('nawab_backend_url') || '').trim();
-  // Same server serves both the page and the API, so default to this origin.
-  return saved || DEFAULT_BACKEND_URL || window.location.origin;
+  // Same server serves both the page and the API — koi manual URL nahi.
+  return DEFAULT_BACKEND_URL || window.location.origin;
 }
 
 function setMsg(text, kind) {
@@ -258,9 +257,7 @@ async function checkServer() {
     if (data.paired) {
       serverStatus.textContent = 'Paired ✓';
       serverStatus.className = 'pill ok';
-      // Agar number likha hua hai to settings panel dikhayein.
-      const n = (phoneInput.value || pairedNumber || '').replace(/\D/g, '');
-      if (n.length >= 7) showSettings(n);
+      // Settings yahan se NAHI khulti — sirf inbox wali ?settings= link se.
     } else {
       serverStatus.textContent = 'Online — ready to pair';
       serverStatus.className = 'pill ok';
@@ -327,16 +324,6 @@ $('copyBtn').addEventListener('click', async () => {
     setMsg('Copy nahi ho saka — code ko haath se likh lein.', 'err');
   }
 });
-$('saveBackend').addEventListener('click', () => {
-  const v = backendInput.value.trim().replace(/\/$/, '');
-  if (!v.startsWith('http')) {
-    backendSaved.textContent = 'Sahi URL likhein, jo http(s) se shuru ho.';
-    return;
-  }
-  localStorage.setItem('nawab_backend_url', v);
-  backendSaved.textContent = 'Saved: ' + v;
-  checkServer();
-});
 $('loadSettingsBtn').addEventListener('click', () => loadSettings(settingsNumber.value));
 $('saveSettingsBtn').addEventListener('click', saveSettings);
 $('clearAiKeyBtn').addEventListener('click', async () => {
@@ -364,7 +351,19 @@ $('clearAiKeyBtn').addEventListener('click', async () => {
   }
 });
 
-backendInput.value = backendUrl();
-if (backendUrl()) backendSaved.textContent = 'Saved: ' + backendUrl();
 loadConfig();
 checkServer();
+
+// Settings deep link (?settings=<number>) — sirf is se settings card
+// khulta hai (owner order 2026-12-04: web landing par koi Yes/No nahi).
+// Bot pairing ke baad inbox me yehi link bhejta hai.
+(function openSettingsDeepLink() {
+  try {
+    const q = new URLSearchParams(window.location.search);
+    const n = (q.get('settings') || '').replace(/\D/g, '');
+    if (n.length >= 7 && n.length <= 15) {
+      document.body.classList.add('settings-mode');
+      showSettings(n);
+    }
+  } catch { /* no deep link — landing page */ }
+})();

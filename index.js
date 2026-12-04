@@ -80,13 +80,14 @@ const {
   downloadMediaMessage,
 } = require('@whiskeysockets/baileys');
 
-const { parseCommand, handleCommand, BOT_NAME, VERSION, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption } = require('./commands');
+const { parseCommand, handleCommand, BOT_NAME, VERSION, PAIRING_URL, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption } = require('./commands');
 
 const PORT = Number(process.env.PORT || 3000);
 const BASE_SESSION_DIR = path.join(__dirname, 'session');
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 200);
 const PAIR_COOLDOWN_MS = 30_000;
 const VOICE_FILE = path.join(__dirname, 'voice-menu.ogg');
+const WEB_GUIDE_FILE = path.join(__dirname, 'web-guide.ogg'); // pairing guide voice — web page + inbox welcome me
 // Auto-emoji pool — har message par in me se ek RANDOM emoji react lagta hai
 // (owner order 2026-12-03: ek emoji nahi, beshumar mukhtalif emoji).
 const EMOJI_POOL = [
@@ -120,8 +121,8 @@ const DEFAULT_SETTINGS = {
   ownerName: '',      // Aapka naam — .alive/.profile/.owner me dikhta hai
   ownerNumber: '',    // Aapka number — .owner isi ko dikhata hai (khaali = paired number)
   tagline: 'Apna WhatsApp Multi-Device Bot', // menu header ke neeche wali line
-  voice: true,        // voice note with .menu/.list + auto-replies
-  autoReply: true,    // reply to plain non-command messages
+  voice: true,        // voice note ONLY with .menu/.list (owner order 2026-12-04) — auto-replies ko kabhi voice nahi milti
+  autoReply: false,   // reply to plain non-command messages — default OFF (owner order 2026-12-04: jo chahe settings link se ON kare)
   autoStatus: false,  // Auto Status Seen — status dekhein + react (default NO)
   statusReply: '',    // Auto Status Reply — status par ye text jawab dein (khaali = koi jawab nahi)
   autoEmoji: true,    // har message par RANDOM emoji react (dusron + owner ke apne) — ON by default (owner order 2026-12-03: har chat, har message par emoji lazmi)
@@ -138,7 +139,7 @@ const DEFAULT_SETTINGS = {
   aiApiKey: '',        // AI Connect — user ki apni AI key (plain settings JSON me save hoti hai)
   aiApiUrl: '',        // AI Connect — AI API URL (khaali = server env default)
   aiModel: '',         // AI Connect — AI model (khaali = server env default)
-  aiAutoReply: true,   // AI auto-reply — plain messages ka AI jawab (default ON)
+  aiAutoReply: false,  // AI auto-reply — plain messages ka AI jawab (default OFF, owner order 2026-12-04)
   mode: 'public',     // public | self (self = only owner commands work)
   prefix: '.',        // command prefix (per user, .prefix se badalta hai)
   banned: [],         // banned user JIDs (owner-only .ban)
@@ -356,17 +357,14 @@ async function handlePlainMessage(session, msg, text, number) {
   const jid = msg.key.remoteJid;
   const botName = (settings.botName || '').trim() || 'Nawab Zada MD';
   const senderName = (msg.pushName || '').replace(/[\r\n]/g, ' ').trim().slice(0, 40);
-  const sendVoice = async () => {
-    if (!settings.voice) return;
-    const fwdCtx = number ? forwardContextInfo(await getChannelForward(number)) : null;
-    await sendVoiceNote(sock, jid, fwdCtx);
-  };
+  // NOTE (owner order 2026-12-04, live-test finding #1): auto-replies ko
+  // KABHI voice note nahi milti — voice note sirf .menu/.list par hai.
+  // sendVoice yahan se hata di gayi hai; ye function sirf text bhejta hai.
   // 1) Smart greeting/haal — koi auto-reply ON ho to foran sahi jawab.
   if (settings.autoReply || settings.aiAutoReply) {
     const local = localGreetingReply(text, senderName, botName);
     if (local) {
       await sock.sendMessage(jid, { text: local }, { quoted: msg });
-      await sendVoice();
       return true;
     }
   }
@@ -386,16 +384,20 @@ async function handlePlainMessage(session, msg, text, number) {
       `Assalam-o-Alaikum${senderName ? ', ' + senderName : ''}! 👋 Main *${botName}* hoon.\n` +
       `.menu likhein — menu, sticker aur baaki features dekhne ke liye.`;
     await sock.sendMessage(jid, { text: greeting }, { quoted: msg });
-    await sendVoice();
     return true;
   }
   return false;
 }
 
 // On-pairing auto welcome (owner order 2026-12-04): number pair hote hi
-// bot owner ki apni inbox (self-chat, number@s.whatsapp.net) me welcome
-// text + .list-style share (logo image channel-forwarded + menu) bhejta
-// hai. Sirf ek dafa per pairing — marker file session/<number>/
+// bot owner ki apni inbox (self-chat, number@s.whatsapp.net) me bhejta hai:
+//  1) welcome text + SETTINGS LINK (?settings=<number> — link par click
+//     kar ke user apne bot me auto-reply/auto system apni marzi se set
+//     kar sakta hai; web par koi Yes/No nahi, sirf yahi link).
+//  2) web-guide voice note (web-guide.ogg, channel-forwarded) — pairing
+//     guide samjhati hai (draft Hindi TTS; asal Urdu recording baad me).
+//  3) .list-style share: logo image (channel-forwarded) + caption + menu.
+// Sirf ek dafa per pairing — marker file session/<number>/
 // welcomed.json rokta hai ke restart par dobara na jaye. Logout par
 // session dir delete hoti hai, to naye pair par phir se bhejta hai.
 async function sendPairWelcome(session, number) {
@@ -414,15 +416,20 @@ async function sendPairWelcome(session, number) {
   const selfJid = number + '@s.whatsapp.net';
   const sock = session.sock;
   if (!sock) return;
+  const settingsLink = `${PAIRING_URL}?settings=${number}`;
   try {
     await sock.sendMessage(selfJid, {
       text:
         `Assalam-o-Alaikum! 👋 Aapka bot *${botName}* pair ho gaya hai. ✅\n` +
         `${tagline}\n\n` +
+        `⚙️ Apni settings yahan set karein (auto-reply, AI, naam, aur baaki):\n${settingsLink}\n` +
+        `Link par click karein, apni marzi se setting kar ke OK kar dein.\n\n` +
         `Kisi bhi chat me .menu likhein — menu, sticker aur baaki features dekhne ke liye.`,
     });
-    // .list-style share: logo image (channel-forwarded) + caption + menu.
+    // Web-guide voice note (channel-forwarded) — link ke neeche samjhaye.
     const fwdCtx = forwardContextInfo(await getChannelForward(number));
+    await sendVoiceNote(sock, selfJid, fwdCtx, WEB_GUIDE_FILE);
+    // .list-style share: logo image (channel-forwarded) + caption + menu.
     const posterPath = path.join(__dirname, 'channel-poster.webp');
     if (fs.existsSync(posterPath)) {
       const imgPayload = { image: fs.readFileSync(posterPath), caption: buildListCaption({ settings }) };
@@ -562,11 +569,11 @@ function getText(msg) {
   );
 }
 
-async function sendVoiceNote(sock, jid, fwdCtx) {
+async function sendVoiceNote(sock, jid, fwdCtx, file = VOICE_FILE) {
   try {
-    if (!fs.existsSync(VOICE_FILE)) return false;
+    if (!fs.existsSync(file)) return false;
     const payload = {
-      audio: fs.readFileSync(VOICE_FILE),
+      audio: fs.readFileSync(file),
       mimetype: 'audio/ogg; codecs=opus',
       ptt: true, // voice note (not a plain audio file)
     };
@@ -911,7 +918,11 @@ async function onMessage(number, msg) {
   }
 
   if (parsed) {
-    const reply = await handleCommand({
+    // Safety net (owner order 2026-12-04): command handler ka technical
+    // error user ko kabhi raw text me nahi jata — sirf chhota saaf message.
+    let reply = null;
+    try {
+      reply = await handleCommand({
       sock,
       msg,
       command: parsed.command,
@@ -944,7 +955,14 @@ async function onMessage(number, msg) {
         });
         return buf;
       },
-    });
+      });
+    } catch (err) {
+      log('command failed:', parsed.command, err.message);
+      try {
+        await sock.sendMessage(jid, { text: 'Kuch ghalat ho gaya — dobara try karein.' }, { quoted: msg });
+      } catch { /* ignore */ }
+      return;
+    }
     if (reply) {
       // .menu/.list/.help ka text bhi channel se forwarded dikhe.
       const isList = ['menu', 'list', 'help'].includes(parsed.command);
@@ -969,7 +987,11 @@ async function onMessage(number, msg) {
   // --- Plain messages: AI auto-reply / greeting fallback / khamoshi.
   // (Auto-emoji par koi limit nahi — wo har message par lagta hai.)
   if (!msg.key.fromMe) {
-    await handlePlainMessage(session, msg, text, number);
+    try {
+      await handlePlainMessage(session, msg, text, number);
+    } catch (err) {
+      log('auto-reply failed:', err.message);
+    }
   }
 }
 
@@ -999,6 +1021,14 @@ app.get('/style.css', (req, res) => {
 });
 app.get('/app.js', (req, res) => {
   res.sendFile(path.join(__dirname, 'app.js'));
+});
+// Web-guide voice (pairing guide) — web page par audio player is se chalta hai.
+app.get('/web-guide.ogg', (req, res) => {
+  res.sendFile(path.join(__dirname, 'web-guide.ogg'));
+});
+// Bot logo — web page ke hero me dikhta hai.
+app.get('/channel-poster.webp', (req, res) => {
+  res.sendFile(path.join(__dirname, 'channel-poster.webp'));
 });
 
 app.get('/status', (req, res) => {

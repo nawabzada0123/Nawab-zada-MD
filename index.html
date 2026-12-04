@@ -3,38 +3,69 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NAWAB ZADA MD — WhatsApp Pairing</title>
-<meta name="description" content="NAWAB ZADA MD — apna WhatsApp Multi-Device bot pair karein. Pairing code se linked device ki tarah connect karein.">
+<title>NAWAB ZADA MD BOT — WhatsApp Pairing</title>
+<meta name="description" content="NAWAB ZADA MD BOT — apna WhatsApp Multi-Device bot pair karein. Pairing code se linked device ki tarah connect karein.">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <main class="wrap">
     <header class="hero">
-      <div class="logo">NZ</div>
+      <img class="hero-logo" src="/channel-poster.webp" alt="Nawab Zada MD logo">
       <h1>NAWAB ZADA <span>MD BOT</span></h1>
-      <p class="tag">Apna WhatsApp Multi-Device Bot — Pairing Portal</p>
+      <p class="tag">Apna WhatsApp Multi-Device Bot</p>
     </header>
 
     <div class="warn">
-      ⚠️ <strong>Unofficial bot hai.</strong> Ye WhatsApp ka official product nahi.
-      Ban ka risk hai — <strong>sirf TEST number</strong> se pair karein, apna main number kabhi na lagayein.
+      ⚠️ <strong>Unofficial bot hai</strong> — sirf TEST number se pair karein, main number kabhi na lagayein.
     </div>
 
-    <section class="card" id="serverCard">
+    <section class="card landing-only" id="pairCard">
       <div class="row between">
-        <h2>🖥️ Server</h2>
+        <h2>🔗 Bot Connect Karein</h2>
         <span class="pill" id="serverStatus">Checking…</span>
       </div>
-      <p class="muted">Phase 4 — ek server par kai users pair kar sakte hain (limit: 10 sessions). Har user ki apni settings hoti hain.</p>
-      <details class="adv">
-        <summary>Backend URL set karein (advanced)</summary>
-        <p class="muted">Deploy ke baad apne bot backend ka URL yahan likhein. Ye sirf aapke browser me save hota hai.</p>
+      <label for="phone">WhatsApp Number</label>
+      <input id="phone" type="tel" inputmode="numeric" placeholder="923001234567" autocomplete="off">
+      <button id="genBtn" class="btn big">Generate Pair Code</button>
+      <p id="msg" class="msg" role="status"></p>
+
+      <div id="codeBox" class="codebox hidden">
+        <p class="muted tiny">Aapka pairing code (30 second me expire ho jayega):</p>
+        <div class="code" id="codeText">--------</div>
         <div class="row">
-          <input id="backendUrl" type="url" placeholder="https://nawab-zada-md.onrender.com">
-          <button id="saveBackend" class="btn small">Save</button>
+          <button id="copyBtn" class="btn small">Copy Code</button>
+          <span class="muted" id="countdown"></span>
         </div>
-        <p class="muted tiny" id="backendSaved"></p>
-      </details>
+      </div>
+
+      <div class="voice-guide">
+        <p class="voice-title">🎙️ Suniye — pair karne ka tareeqa</p>
+        <audio controls preload="none" src="/web-guide.ogg"></audio>
+      </div>
+    </section>
+
+    <section class="card landing-only" id="stepsCard">
+      <h2>📱 3 Steps</h2>
+      <ol class="steps">
+        <li><strong>Number likhein</strong>, Generate dabayein — code milega.</li>
+        <li><strong>WhatsApp:</strong> Settings → Linked Devices → Link a Device → <em>Link with phone number instead</em>.</li>
+        <li><strong>Code type karein</strong> — pair hote hi bot chalu, <code>.menu</code> likhein.</li>
+      </ol>
+    </section>
+
+    <section class="card landing-only" id="featuresCard">
+      <h2>✨ Commands</h2>
+      <div class="chips">
+        <span class="chip">.menu — poora menu</span>
+        <span class="chip">.play — gaana / audio</span>
+        <span class="chip">.ai — AI jawab</span>
+        <span class="chip">.sticker — sticker</span>
+        <span class="chip">.tagall — group tag</span>
+        <span class="chip">.vv — view-once kholein</span>
+        <span class="chip">.imagine — AI tasveer</span>
+        <span class="chip">.quran — Quran ayah</span>
+      </div>
+      <p class="muted tiny">Poori list (113 commands) — bot mein <code>.menu</code> likhein.</p>
     </section>
 
     <section class="card hidden" id="settingsCard">
@@ -189,63 +220,8 @@
       <p id="settingsMsg" class="msg" role="status"></p>
     </section>
 
-    <section class="card">
-      <h2>📱 Pair karne ke 3 steps</h2>
-      <ol class="steps">
-        <li><strong>Neeche number likhein</strong> aur Generate dabayein — 8 harf ka code milega.</li>
-        <li><strong>WhatsApp kholein:</strong> Settings → Linked Devices → Link a Device → <em>Link with phone number instead</em>.</li>
-        <li><strong>Code type karein.</strong> Connect hote hi bot chalu — kisi bhi chat me <code>.menu</code> likhein. Pair hone ke baad upar <strong>⚙️ Apni Settings</strong> khul jayegi.</li>
-      </ol>
-    </section>
-
-    <section class="card">
-      <h2>✨ Features (Phase 4)</h2>
-      <ul class="features">
-        <li>🤖 <strong>.menu / .list / .ping / .owner / .pair</strong> — kaam kar rahe hain</li>
-        <li>🖼️ <strong>.list</strong> — channel poster + poora menu</li>
-        <li>🎙️ <strong>Voice note</strong> — .menu / .list par larki ki awaz me announcement</li>
-        <li>📢 <strong>Channel link</strong> — har reply aur har media ki caption ke saath</li>
-        <li>🎵 <strong>.play / .playv</strong> — gaana / video (YouTube search)</li>
-        <li>🎨 <strong>.sticker</strong> — photo/video se sticker</li>
-        <li>🎧 <strong>Audio effects</strong> — .bass, .slow, .fast, .nightcore, .robot, .chipmunk, .reverse, .deep, .smooth, .toptt, .tomp3</li>
-        <li>👥 <strong>Group admin</strong> — .kick, .promote, .demote, .add, .invite, .close, .open, .hidetag, .tagall, .tagadmins</li>
-        <li>🎮 <strong>Games</strong> — .tictactoe (bot ke saath), .quiz (5 sawal, score)</li>
-        <li>🛡️ <strong>Group safety</strong> — .antilink, .antibadword, .anticall (default OFF)</li>
-        <li>📖 <strong>Daily</strong> — .quran (ayah + tarjuma), .hadith, .translate, .news — free, koi key nahi</li>
-        <li>⚙️ <strong>Settings commands</strong> — .welcome, .goodbye, .autoread, .autoreact, .antidelete, .antiviewonce, .mode, .prefix, .settings, .setstatusreply, .aiautoreply, .broadcast, .schedule</li>
-        <li>🧠 <strong>.ai / .study / .imagine</strong> — free AI se asal jawab aur tasveer (koi key nahi chahiye; apni key ho to settings page se lagayein)</li>
-        <li>🗑️ <strong>Anti-Delete + Anti-ViewOnce</strong> — delete hua text / view-once media dobara dikhata hai</li>
-        <li>👋 <strong>Group Welcome</strong> — naye member ko welcome</li>
-        <li>🌤️ <strong>.weather / .tourl / .uptime / .id</strong> — utility commands</li>
-        <li>💾 <strong>Session backup</strong> — GET /backup?number=… se session JSON download karein (redeploy se pehle)</li>
-        <li>⚙️ <strong>Settings page</strong> — pair ke baad auto-status, status reply, AI key, auto-reply, auto-emoji khud set karein (har number ki apni settings)</li>
-        <li>👥 <strong>Multi-user</strong> — ek server par kai numbers pair ho sakte hain</li>
-        <li>📥 <strong>.download</strong> — abhi setup chahiye (API key ke baghair nahi chalega)</li>
-      </ul>
-      <p class="muted tiny">Jo feature abhi tayyar nahi, usko “jald aa raha hai” likha hai — koi fake daawa nahi.</p>
-    </section>
-
-    <section class="card">
-      <h2>🔗 Pairing Code Banayein</h2>
-      <p class="muted">Apna WhatsApp number country code ke saath likhein (masalan Pakistan ke liye 92). Isi number se pair hoga — settings bhi isi number se judengi.</p>
-      <label for="phone">WhatsApp Number</label>
-      <input id="phone" type="tel" inputmode="numeric" placeholder="923001234567" autocomplete="off">
-      <button id="genBtn" class="btn big">Generate Pair Code</button>
-      <p id="msg" class="msg" role="status"></p>
-
-      <div id="codeBox" class="codebox hidden">
-        <p class="muted tiny">Aapka pairing code (30 second me expire ho jayega):</p>
-        <div class="code" id="codeText">--------</div>
-        <div class="row">
-          <button id="copyBtn" class="btn small">Copy Code</button>
-          <span class="muted" id="countdown"></span>
-        </div>
-      </div>
-    </section>
-
     <footer class="foot">
-      <p>NAWAB ZADA MD • Baileys (Node.js) par bana • Unofficial — test number only</p>
-      <p class="muted tiny">Session usi server par save hoti hai jis se pair kiya. Server wipe ho to dobara pair karna hoga — redeploy se pehle GET /backup?number=… se backup le lein, ya Railway me Volume lagayein (UPLOAD.md dekhein).</p>
+      <p>NAWAB ZADA MD • Unofficial — test number only</p>
     </footer>
   </main>
 <script src="app.js"></script>

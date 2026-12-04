@@ -125,7 +125,7 @@ const DEFAULT_SETTINGS = {
   autoReply: false,   // reply to plain non-command messages — default OFF (owner order 2026-12-04: jo chahe settings link se ON kare)
   autoStatus: false,  // Auto Status Seen — status dekhein + react (default NO)
   statusReply: '',    // Auto Status Reply — status par ye text jawab dein (khaali = koi jawab nahi)
-  autoEmoji: true,    // har message par RANDOM emoji react (dusron + owner ke apne) — ON by default (owner order 2026-12-03: har chat, har message par emoji lazmi)
+  autoEmoji: true,    // SIRF dusron ke messages par RANDOM emoji react — owner ke apne messages par KABHI nahi (owner order 2026-12-04: sirf jo aadmi bot number par message kare, usi par emoji jaye)
   groupWelcome: true, // group welcome (Phase 1 behaviour)
   groupGoodbye: true, // group goodbye
   antiDelete: true,   // anti-delete for text (Phase 1 behaviour)
@@ -752,15 +752,16 @@ async function restoreSessions() {
   }
 }
 
-// Auto-emoji: har message par pool se ek random emoji react.
-// - Dusron ke messages par react (pehle jaisa).
-// - Owner ke apne messages par BHI react (owner order 2026-12-03:
-//   "mere message par emoji send ho").
+// Auto-emoji: SIRF dusron ke messages par pool se ek random emoji react.
+// - Owner ke apne messages (fromMe) par KABHI react nahi (owner order
+//   2026-12-04: sirf jo aadmi bot number par message kare, usi par emoji
+//   jaye; owner jab khud kisi ko message kare to us par emoji nahi).
 // - Bot ke apne bheje hue messages par KABHI react nahi (botSentIds).
 // - Status messages par nahi (wo handleStatus ka kaam hai).
 // React ek message nahi hota, is liye loop ka khatra nahi.
 async function autoEmojiReact(session, msg) {
   if (!session.settings.autoEmoji) return;
+  if (msg.key.fromMe) return; // owner ka apna message — emoji nahi
   if (msg.key.remoteJid === 'status@broadcast') return;
   if (session.botSentIds && session.botSentIds.has(msg.key.id)) return;
   try {
@@ -840,10 +841,9 @@ async function onMessage(number, msg) {
   if (!text) return;
   const parsed = parseCommand(text, settings.prefix || '.');
   // Apne number se bheja gaya command (.menu, .ping...) CHALNA chahiye.
-  // Non-command apne messages par sirf auto-emoji lagta hai — na jawab,
-  // na command, na group safety (no self-reply loops).
+  // Non-command apne messages par kuch nahi — na jawab, na emoji, na
+  // command, na group safety (no self-reply loops; owner order 2026-12-04).
   if (msg.key.fromMe && !parsed) {
-    await autoEmojiReact(session, msg);
     return;
   }
   rememberText(session, jid, msg.key, text, msg.key.participant || msg.key.remoteJid);
@@ -854,8 +854,8 @@ async function onMessage(number, msg) {
     return;
   }
 
-  // --- Auto-emoji: har message par random emoji react
-  // (dusron ke + owner ke apne; bot ke apne messages par nahi).
+  // --- Auto-emoji: SIRF dusron ke messages par random emoji react
+  // (owner ke apne messages par nahi — autoEmojiReact me fromMe guard).
   await autoEmojiReact(session, msg);
 
   const isGroup = jid.endsWith('@g.us');

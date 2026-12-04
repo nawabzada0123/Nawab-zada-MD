@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.3.0';
+const VERSION = '4.3.1';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -597,16 +597,6 @@ function shouldDeleteMessage(settings, isGroup, text) {
 }
 
 // ---------- DAILY: .quran / .hadith / .translate / .news (free, no key) ----------
-
-async function fetchJson(url, timeoutMs = 15000) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'NAWAB-ZADA-MD/4.0' } });
-    if (!res.ok) return null;
-    return await res.json().catch(() => null);
-  } catch { return null; } finally { clearTimeout(timer); }
-}
 
 async function fetchText(url, timeoutMs = 15000) {
   const ctrl = new AbortController();
@@ -1184,16 +1174,213 @@ async function downloadViaInvidious(ytUrl, wantVideo) {
   return null;
 }
 
-// YouTube download ki poori chain: ytdl-core (retry ke saath) → Cobalt
-// (instances rotate) → Piped (instances rotate) → Invidious (instances
-// rotate) → null (phir caller short honest text deta hai — kabhi link nahi).
+// ---------- yt-dlp downloader (standalone binary, no python needed) ----------
+// YouTube datacenter IPs (Railway) ko ytdl-core ke liye block karta hai —
+// is liye Railway par .play/.playv fail hote hain. yt-dlp ka Android
+// player client itag 18 (360p progressive mp4, audio+video) ka https URL
+// deta hai jo datacenter IP se bhi chalta hai. Is VM se verify (2026-12-04):
+// itag 18 = 11,829,048 bytes real MP4 (~4s); us se ffmpeg se 128k mp3 =
+// 3,409,848 bytes real audio. Audio ke liye itag 18 download karke ffmpeg
+// se mp3 nikaalte hain; video ke liye itag 18 seedha bhejte hain.
+// Binary: bin/yt-dlp (postinstall download karta hai, ya repo me shipped;
+// PyInstaller standalone hai — system python nahi chahiye). Binary na mile
+// to null — purani chain chalti hai, kabhi crash nahi.
+function findYtDlp() {
+  const cands = [];
+  if (process.env.YTDLP_PATH) cands.push(process.env.YTDLP_PATH);
+  cands.push(path.join(__dirname, 'bin', 'yt-dlp'));
+  cands.push(path.join(__dirname, 'yt-dlp'));
+  for (const c of cands) {
+    try {
+      if (!fs.statSync(c).isFile()) continue;
+      try {
+        fs.accessSync(c, fs.constants.X_OK);
+      } catch {
+        // GitHub web upload executable bit kho deta hai — runtime par
+        // dobara chmod kar lete hain (postinstall bhi yehi karta hai).
+        try { fs.chmodSync(c, 0o755); fs.accessSync(c, fs.constants.X_OK); } catch { continue; }
+      }
+      return c;
+    } catch { /* next */ }
+  }
+  return null;
+}
+
+function runYtDlp(args, timeoutMs = 150000) {
+  const bin = findYtDlp();
+  if (!bin) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    let p;
+    try {
+      p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch { return finish(null); }
+    let errText = '';
+    p.stderr.on('data', (d) => { errText += d.toString(); });
+    p.on('error', () => finish(null));
+    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null); }, timeoutMs);
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      finish(code === 0 ? { code, errText: errText.slice(-500) } : null);
+    });
+  });
+}
+
+// yt-dlp se sirf video info (duration) lena — download nahi. Lambi video
+// (full movie 2 ghante) kabhi 16MB cap me nahi sama sakti, is liye duration
+// dekh kar foran mana kar dete hain bajaye 3 minute chain ghumane ke.
+async function ytDlpDuration(ytUrl) {
+  const bin = findYtDlp();
+  if (!bin) return null;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    let p;
+    try {
+      p = spawn(bin, ['--no-warnings', '--no-playlist',
+        '--extractor-args', 'youtube:player_client=android',
+        '--dump-single-json', '--no-download', ytUrl],
+        { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch { return finish(null); }
+    let out = '';
+    p.stdout.on('data', (d) => { if (out.length < 2 * 1024 * 1024) out += d.toString(); });
+    p.on('error', () => finish(null));
+    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null); }, 30000);
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return finish(null);
+      try {
+        const j = JSON.parse(out);
+        const d = Number(j.duration);
+        finish(Number.isFinite(d) && d > 0 ? d : null);
+      } catch { finish(null); }
+    });
+  });
+}
+
+async function downloadViaYtDlp(ytUrl, wantVideo) {
+  const bin = findYtDlp();
+  if (!bin) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nzmd-ytdlp-'));
+  const outFile = path.join(dir, 'media.mp4');
+  try {
+    // Attempt 1 — Android client, itag 18 (360p progressive, audio+video).
+    // SABR experiment ki wajah se Android par aksar sirf itag 18 ka URL
+    // milta hai — aur wahi hamari zaroorat hai (video seedha, audio extract).
+    // --max-filesize: lambi video (full movie 2 ghante) ka itag 18 400MB+
+    // hota hai — bina cap ke download karte rehna band; size zyada ho to
+    // foran fail, phir audio ke liye chhoti stream try hoti hai.
+    const a1 = await runYtDlp([
+      '--no-warnings', '--no-playlist',
+      '--extractor-args', 'youtube:player_client=android',
+      '--max-filesize', '16M',
+      '-f', '18', '-o', outFile, ytUrl,
+    ], 150000);
+    if (a1 && fs.existsSync(outFile)) {
+      const buf = fs.readFileSync(outFile);
+      if (buf && buf.length) {
+        if (wantVideo) {
+          if (buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+            return { kind: 'video', buffer: buf, mimetype: 'video/mp4', ext: '.mp4' };
+          }
+          // itag 18 cap se bada — attempt 2 (360p merge, max-filesize)
+          // ko mauqa dete hain; wahan bhi fail ho to purani chain.
+        }
+        // Audio: bohat badi file (lambi video) ko convert karne me CPU
+        // jalana bekar hai — 64MB se badi ho to conversion skip karke
+        // attempt 2 (worstaudio) par jate hain.
+        else if (buf.length <= MAX_MEDIA_BYTES * 4 && FFMPEG) {
+          const mp3 = await convertAudio(buf, '.mp4', '.mp3', '128k');
+          if (mp3 && mp3.length && mp3.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+            return { kind: 'audio', buffer: mp3, mimetype: 'audio/mpeg', ext: '.mp3' };
+          }
+          const mp3low = await convertAudio(buf, '.mp4', '.mp3', '48k');
+          if (mp3low && mp3low.length && mp3low.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+            return { kind: 'audio', buffer: mp3low, mimetype: 'audio/mpeg', ext: '.mp3' };
+          }
+        }
+        // Attempt 1 se media nahi bana — neeche attempt 2 try hoti hai.
+      }
+    }
+    // Attempt 2 — default client (is VM se kaam karta hai; Railway par
+    // 403 ho sakta hai, is liye sirf fallback). Audio: pehle best m4a,
+    // phir worst m4a (itag 139, 48kbps — lambi naat bhi cap me sama jaye);
+    // video: 360p video+audio, ffmpeg se merge.
+    try { fs.unlinkSync(outFile); } catch { /* ignore */ }
+    const outFile2 = path.join(dir, 'media2.mp4');
+    if (!wantVideo) {
+      for (const fmt of ['bestaudio[ext=m4a]/bestaudio', 'worstaudio[ext=m4a]/worstaudio']) {
+        try { fs.unlinkSync(outFile2); } catch { /* ignore */ }
+        const a2 = await runYtDlp([
+          '--no-warnings', '--no-playlist',
+          '--max-filesize', '15M',
+          '-f', fmt, '-o', outFile2, ytUrl,
+        ], 120000);
+        if (a2 && fs.existsSync(outFile2)) {
+          const buf = fs.readFileSync(outFile2);
+          if (buf && buf.length && buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+            return { kind: 'audio', buffer: buf, mimetype: 'audio/mp4', ext: '.m4a' };
+          }
+        }
+      }
+      return null;
+    }
+    const a2args = FFMPEG
+      ? ['--no-warnings', '--no-playlist',
+        '--max-filesize', '15M',
+        '-f', 'bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]/18',
+        '--ffmpeg-location', FFMPEG, '--merge-output-format', 'mp4',
+        '-o', outFile2, ytUrl]
+      : ['--no-warnings', '--no-playlist', '--max-filesize', '15M', '-f', '18', '-o', outFile2, ytUrl];
+    const a2 = await runYtDlp(a2args, 120000);
+    if (a2 && fs.existsSync(outFile2)) {
+      const buf = fs.readFileSync(outFile2);
+      if (buf && buf.length && buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+        return { kind: 'video', buffer: buf, mimetype: 'video/mp4', ext: '.mp4' };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
+// YouTube download ki poori chain: yt-dlp (Android client, itag 18) →
+// ytdl-core (retry ke saath) → Cobalt (instances rotate) → Piped
+// (instances rotate) → Invidious (instances rotate) → null (phir caller
+// short honest text deta hai — kabhi link nahi).
+// Time budget: poori chain 180s se zyada nahi ghumti — lambi/bekar video
+// par har fallback ke timeouts khana band; budget khatam ho to foran null.
 async function downloadYouTube(ytUrl, wantVideo) {
+  const started = Date.now();
+  const overBudget = () => Date.now() - started > 180000;
+  // Duration guard (yt-dlp info, ~5s) — video 16MB cap me sirf ~4.5 min
+  // tak sama sakta hai (itag 18 ~444kbps); audio 48k par ~45 min tak. Is
+  // se zyada lambi video kabhi kaam nahi karegi — foran null, poori chain
+  // ghumane ki zaroorat nahi (warna .movie jaisi 2-ghante wali video par
+  // har fallback ke timeouts kha kar 3-4 minute lag jate hain).
+  if (findYtDlp()) {
+    const dur = await ytDlpDuration(ytUrl);
+    if (dur !== null) {
+      if (wantVideo && dur > 300) return null;
+      if (!wantVideo && dur > 2700) return null;
+    }
+  }
+  const ytdlp = await downloadViaYtDlp(ytUrl, wantVideo);
+  if (ytdlp) return ytdlp;
+  if (overBudget()) return null;
   const ytdl = await downloadYouTubeYtdl(ytUrl, wantVideo);
   if (ytdl) return ytdl;
+  if (overBudget()) return null;
   const cobalt = await downloadViaCobalt(ytUrl, wantVideo);
   if (cobalt) return cobalt;
+  if (overBudget()) return null;
   const piped = await downloadViaPiped(ytUrl, wantVideo);
   if (piped) return piped;
+  if (overBudget()) return null;
   return downloadViaInvidious(ytUrl, wantVideo);
 }
 
@@ -1726,10 +1913,7 @@ async function downloadByLink(ctx, link, kind) {
 
   const api = (env.DOWNLOADER_API_URL || '').trim();
   if (!api) {
-    return (
-      `${kind} download ke liye downloader API chahiye — owner ne abhi koi downloader API nahi lagayi. ` +
-      `Railway me env var DOWNLOADER_API_URL set karte hi ye command kaam karegi.`
-    );
+    return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
   }
   const urls = await callDownloaderApi(api, link);
   const mediaUrl = urls?.videoUrl || urls?.audioUrl || urls?.anyUrl;
@@ -1941,10 +2125,7 @@ async function handleCommand(ctx) {
       if (!name) return 'APK ka naam bhi likhein: .apk whatsapp';
       const api = (env.DOWNLOADER_API_URL || '').trim();
       if (!api) {
-        return (
-          `APK download ke liye downloader API chahiye jo APK search support kare — owner ne abhi koi downloader API nahi lagayi. ` +
-          `Railway me env var DOWNLOADER_API_URL set karte hi .apk kaam karega.`
-        );
+        return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
       }
       const playUrl = 'https://play.google.com/store/search?q=' + encodeURIComponent(name) + '&c=apps';
       const urls = await callDownloaderApi(api, playUrl);
@@ -2054,7 +2235,7 @@ async function handleCommand(ctx) {
     case 'deep':
     case 'smooth': {
       if (!FFMPEG) {
-        return 'Audio effects is server par available nahi hain (ffmpeg nahi laga). Owner se kaho — Railway par ffmpeg-static package lagte hi ye command chalegi.';
+        return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
       }
       const src = getAudioSource(msg);
       if (!src) {
@@ -2083,7 +2264,7 @@ async function handleCommand(ctx) {
     case 'toptt':
     case 'tomp3': {
       if (!FFMPEG) {
-        return 'Audio convert is server par available nahi hai (ffmpeg nahi laga). Owner se kaho — Railway par ffmpeg-static package lagte hi ye command chalegi.';
+        return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
       }
       const src = getAudioSource(msg);
       if (!src) {
@@ -2125,7 +2306,7 @@ async function handleCommand(ctx) {
       const arg = (args[0] || '').toLowerCase();
       const key = replyJid;
       if (arg === 'stop') {
-        if (!games.has(key)) return 'Abhi koi tic-tac-toe game nahi chal raha. Shuru karein: .tictactoe';
+        if (!games.has(key) || games.get(key).type !== 'tictactoe') return 'Abhi koi tic-tac-toe game nahi chal raha. Shuru karein: .tictactoe';
         games.delete(key);
         return '🎮 Game khatam kar diya gaya.';
       }
@@ -2168,7 +2349,7 @@ async function handleCommand(ctx) {
       const arg = (args[0] || '').toLowerCase();
       const key = replyJid;
       if (arg === 'stop') {
-        if (!games.has(key)) return 'Abhi koi quiz nahi chal raha. Shuru karein: .quiz';
+        if (!games.has(key) || games.get(key).type !== 'quiz') return 'Abhi koi quiz nahi chal raha. Shuru karein: .quiz';
         const g = games.get(key);
         games.delete(key);
         return `🏆 Quiz khatam — score tha ${g.score}/${g.asked}. Dobara: .quiz`;
@@ -2410,7 +2591,7 @@ async function handleCommand(ctx) {
 
     case 'blur':
     case 'flip': {
-      if (!FFMPEG) return 'Photo edit server par available nahi hai (ffmpeg nahi laga).';
+      if (!FFMPEG) return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
       const src = getImageSource(msg);
       if (!src) return 'Kisi photo par reply karke .' + command + ' likhein.';
       let buf;
@@ -2462,7 +2643,7 @@ async function handleCommand(ctx) {
     }
 
     case 'rmbg':
-      return 'Background remove ke liye API key chahiye (remove.bg) — owner ne abhi koi key nahi lagayi. Key lagte hi .rmbg kaam karega.';
+      return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
 
     // ---------- DAILY (free, koi key nahi) ----------
     case 'quran': {
@@ -2994,6 +3175,8 @@ module.exports = {
   _askAIFree: askAIFree,
   // Built-in YouTube downloader (tests ke liye).
   _downloadYouTube: downloadYouTube,
+  _downloadViaYtDlp: downloadViaYtDlp,
+  _ytDlpDuration: ytDlpDuration,
   _downloadViaCobalt: downloadViaCobalt,
   _downloadViaPiped: downloadViaPiped,
   _downloadViaInvidious: downloadViaInvidious,

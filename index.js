@@ -404,10 +404,8 @@ async function sendPairWelcome(session, number) {
   const marker = path.join(sessionDir(number), 'welcomed.json');
   try {
     if (fs.existsSync(marker)) return; // pehle hi bhej chuke
-    fs.mkdirSync(sessionDir(number), { recursive: true });
-    fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString() }));
   } catch (err) {
-    log('pair welcome marker failed:', err.message);
+    log('pair welcome marker check failed:', err.message);
     return;
   }
   const settings = session.settings || {};
@@ -440,6 +438,15 @@ async function sendPairWelcome(session, number) {
     if (fwdCtx) menuPayload.contextInfo = fwdCtx;
     await sock.sendMessage(selfJid, menuPayload);
     log('pair welcome sent to', maskNumber(number));
+    // Marker SIRF tab likhte hain jab sab kuch bhej diya — beech me fail
+    // ho to agle connect par dobara try hoga (pehle marker pehle likha
+    // jata tha, to fail hone par welcome kabhi dobara nahi jata tha).
+    try {
+      fs.mkdirSync(sessionDir(number), { recursive: true });
+      fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString() }));
+    } catch (err) {
+      log('pair welcome marker failed:', err.message);
+    }
   } catch (err) {
     log('pair welcome send failed:', err.message);
   }

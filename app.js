@@ -1,13 +1,15 @@
 /**
- * NAWAB ZADA MD — pairing site logic (original code).
+ * NAWAB ZADA MD — pairing site logic.
  *
- * The site does NOT generate codes itself. It asks YOUR backend
- * (bot/index.js) for one: POST {BACKEND_URL}/pair { number }.
+ * The site does NOT generate codes itself. It asks the backend
+ * (index.js, same server) for one: POST /pair { number }.
  *
- * Backend URL: set it in the "advanced" box on the page (saved in
- * localStorage), or edit DEFAULT_BACKEND_URL below before deploying.
- * If no backend is set, the button explains that honestly instead of
- * showing a fake code.
+ * Backend URL: same server serves both the page and the API, so
+ * backendUrl() is window.location.origin — koi manual URL, koi
+ * "advanced" box, koi localStorage nahi. DEFAULT_BACKEND_URL sirf
+ * tab use hota hai jab page kisi aur host par ho.
+ * If the backend is unreachable, the button explains that honestly
+ * instead of showing a fake code.
  */
 'use strict';
 
@@ -271,7 +273,7 @@ async function checkServer() {
 async function generate() {
   const url = backendUrl();
   if (!url) {
-    setMsg('Backend URL set nahi hai. Upar “Backend URL set karein” se apne bot server ka URL likhein — README me deploy steps hain.', 'err');
+    setMsg('Server se connect nahi ho saka. Page refresh karke dobara try karein.', 'err');
     return;
   }
   const number = phoneInput.value.replace(/\D/g, '');
@@ -295,7 +297,7 @@ async function generate() {
     codeBox.classList.remove('hidden');
     setMsg('Code mil gaya! WhatsApp > Linked Devices me type karein.', 'ok');
     startCountdown();
-    watchForPair(number); // pair hote hi settings panel kholein
+    watchForPair(number); // pair hote hi status check — settings panel web par NAHI khulta (inbox link se set hoti hain)
   } catch (e) {
     setMsg('Code nahi ban saka: ' + e.message, 'err');
   } finally {

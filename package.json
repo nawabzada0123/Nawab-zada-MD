@@ -15,10 +15,11 @@
   "name": "nawab-zada-md",
   "private": true,
   "scripts": {
-    "check": "node --check index.js && node --check commands.js && node --check app.js && echo ALL_SYNTAX_OK",
+    "check": "node --check index.js && node --check commands.js && node --check app.js && node --check scripts/install-ytdlp.js && echo ALL_SYNTAX_OK",
     "dev": "node index.js",
+    "postinstall": "node scripts/install-ytdlp.js",
     "start": "node index.js"
   },
   "type": "commonjs",
-  "version": "4.3.0"
+  "version": "4.3.1"
 }

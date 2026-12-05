@@ -82,7 +82,6 @@ const TEXT_FIELDS = {
   setOwnerName: 'ownerName',
   setOwnerNumber: 'ownerNumber',
   setWelcomeText: 'welcomeText',
-  setStatusReply: 'statusReply',
   setPrefix: 'prefix',
   setTagline: 'tagline',
   setGoodbyeText: 'goodbyeText',

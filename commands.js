@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.3.3';
+const VERSION = '4.4.0';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -88,6 +88,9 @@ const COMMANDS = [
   { cmd: 'joke', cat: 'GAME', desc: 'random joke (free)' },
   { cmd: 'trivia', cat: 'GAME', desc: 'ek sawal — trivia (A/B/C/D)' },
   { cmd: 'rps', cat: 'GAME', desc: '<rock/paper/scissors> — bot ke saath khelein' },
+  { cmd: 'guess', cat: 'GAME', desc: '1-100 number guess karein' },
+  { cmd: 'hangman', cat: 'GAME', desc: 'lafz guess karein (6 galtiyan)' },
+  { cmd: 'math', cat: 'GAME', desc: '5 sawal — hisaab quiz' },
   // GROUP
   { cmd: 'kick', cat: 'GROUP', desc: 'member nikaalein (admin)' },
   { cmd: 'promote', cat: 'GROUP', desc: 'admin banayein (admin)' },
@@ -121,6 +124,7 @@ const COMMANDS = [
   { cmd: 'toimg', cat: 'UTILITY', desc: 'sticker → photo' },
   { cmd: 'blur', cat: 'UTILITY', desc: 'replied photo blur karein' },
   { cmd: 'flip', cat: 'UTILITY', desc: 'replied photo ulta karein' },
+  { cmd: 'gray', cat: 'UTILITY', desc: 'replied photo black & white karein' },
   { cmd: 'wiki', cat: 'UTILITY', desc: '<topic> — Wikipedia se maloomat' },
   { cmd: 'currency', cat: 'UTILITY', desc: '<amount> <from> <to> — currency convert' },
   { cmd: 'lyrics', cat: 'UTILITY', desc: '<artist> - <title> — gaane ke bol' },
@@ -141,7 +145,6 @@ const COMMANDS = [
   { cmd: 'antidelete', cat: 'SETTINGS', desc: 'anti-delete on/off (owner)' },
   { cmd: 'antiviewonce', cat: 'SETTINGS', desc: 'anti-viewonce on/off (owner)' },
   { cmd: 'statusview', cat: 'SETTINGS', desc: 'auto-status on/off (owner)' },
-  { cmd: 'setstatusreply', cat: 'SETTINGS', desc: '<text> — status reply (owner)' },
   { cmd: 'aiautoreply', cat: 'SETTINGS', desc: 'AI auto-reply on/off (owner)' },
   { cmd: 'antilink', cat: 'SETTINGS', desc: 'anti-link on/off (owner)' },
   { cmd: 'antibadword', cat: 'SETTINGS', desc: 'anti-badword on/off (owner)' },
@@ -521,6 +524,14 @@ function resolveTarget(ctx) {
 
 const games = new Map(); // chat JID -> { type, ... } — restart par khatam, settings me nahi.
 
+// Hangman ke lafz — aasan English lafz (4-8 harf), koi key/API nahi.
+const HANGMAN_WORDS = [
+  'apple', 'tiger', 'mango', 'cricket', 'school', 'banana', 'orange',
+  'rabbit', 'guitar', 'garden', 'pencil', 'monkey', 'summer', 'winter',
+  'planet', 'rocket', 'castle', 'bridge', 'butter', 'cheese', 'doctor',
+  'eagle', 'flower', 'grapes', 'honey', 'island', 'jungle', 'kitten',
+];
+
 function renderBoard(b) {
   const c = (i) => b[i] || String(i + 1);
   return `${c(0)} | ${c(1)} | ${c(2)}\n---------\n${c(3)} | ${c(4)} | ${c(5)}\n---------\n${c(6)} | ${c(7)} | ${c(8)}`;
@@ -792,7 +803,46 @@ async function searchYouTube(query) {
     if (found) return found;
     if (attempt === 0) await new Promise((r) => setTimeout(r, 1500));
   }
+  const viaYtDlp = await searchYouTubeYtDlp(query);
+  if (viaYtDlp) return viaYtDlp;
   return searchYouTubeInvidious(query);
+}
+
+// YouTube search via yt-dlp (innertube API) — naya rasta (v4.4.0).
+// HTML scrape datacenter IP se kabhi block/consent page deta hai; yt-dlp
+// ki search YouTube ke internal API se hoti hai, is liye bilkul alag
+// rasta hai — scrape fail ho to ye try hota hai, phir Invidious.
+// VM note: is VM ke egress IP par YouTube search par "Sign in to confirm
+// you're not a bot" mangta hai — yahan fail ho to baaki raste chalte
+// hain; Railway ke IP par alag natija ho sakta hai. Timeout 25s.
+async function searchYouTubeYtDlp(query) {
+  const bin = findYtDlp();
+  if (!bin) return null;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r) => { if (!done) { done = true; resolve(r); } };
+    let p;
+    try {
+      p = spawn(bin, ['--no-warnings', '--no-playlist',
+        '--extractor-args', 'youtube:player_client=android',
+        '--get-id', '--get-title', 'ytsearch1:' + query],
+        { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch { return finish(null); }
+    let out = '';
+    p.stdout.on('data', (d) => { if (out.length < 8192) out += d.toString(); });
+    p.on('error', () => finish(null));
+    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null); }, 25000);
+    p.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0) return finish(null);
+      const lines = out.split('\n').map((s) => s.trim()).filter(Boolean);
+      if (lines.length < 2) return finish(null);
+      const videoId = lines[0];
+      const title = lines.slice(1).join(' ');
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId) || !title) return finish(null);
+      finish({ videoId, title, url: 'https://www.youtube.com/watch?v=' + videoId });
+    });
+  });
 }
 
 // Downloader API contract (owner-configured, env DOWNLOADER_API_URL):
@@ -1966,6 +2016,38 @@ const EIGHT_BALL = [
 
 // ---------- download-by-link commands (API contract wahi, .play wala) ----------
 
+// Generic link download via yt-dlp (v4.4.0) — Facebook public videos aur
+// TikTok ke liye; koi API/key nahi chahiye. VM se verify (2026-12-05):
+// FB public video 3,858,106 B / 8s (360p merge, no login); TikTok is VM
+// ke IP par "No video formats found" deta hai — Railway ke IP par alag
+// natija ho sakta hai, is liye ye sirf ek rasta hai (TikWM/API bhi
+// chalte hain). 16MB cap — bara video ho to null, caller honest jawab deta hai.
+async function downloadLinkViaYtDlp(url) {
+  const bin = findYtDlp();
+  if (!bin) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nzmd-link-'));
+  const outFile = path.join(dir, 'media.mp4');
+  try {
+    const fmtArgs = FFMPEG
+      ? ['--no-warnings', '--no-playlist', '--max-filesize', '15M',
+        '-f', 'bestvideo[height<=360]+bestaudio/best[height<=360]/worst',
+        '--ffmpeg-location', FFMPEG, '--merge-output-format', 'mp4',
+        '-o', outFile, url]
+      : ['--no-warnings', '--no-playlist', '--max-filesize', '15M',
+        '-f', 'sd/best[height<=360][ext=mp4]/worst',
+        '-o', outFile, url];
+    const r = await runYtDlp(fmtArgs, 120000);
+    if (!r || !fs.existsSync(outFile)) return null;
+    const buf = fs.readFileSync(outFile);
+    if (!buf || !buf.length || buf.length > MAX_MEDIA_BYTES - 1024 * 1024) return null;
+    return { buffer: buf, mimetype: 'video/mp4', ext: '.mp4' };
+  } catch {
+    return null;
+  } finally {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
 async function downloadByLink(ctx, link, kind) {
   const { sock, msg, env } = ctx;
   const replyJid = msg.key.remoteJid;
@@ -1998,6 +2080,21 @@ async function downloadByLink(ctx, link, kind) {
         }
       }
     } catch { /* API / honest message par gir jata hai */ }
+  }
+
+  // yt-dlp rasta (v4.4.0) — FB ke liye PEHLA rasta (public video, no login,
+  // VM se verify), TikTok ke liye TikWM ke BAAD (TikWM quota khatam ho to
+  // ye backup hai). Fail ho to neeche API/clean message par gir jata hai.
+  if (kind === 'fb' || kind === 'tiktok') {
+    const media = await downloadLinkViaYtDlp(link);
+    if (media) {
+      try {
+        await sock.sendMessage(replyJid, withFwd({ video: media.buffer, caption: mediaCaption(`🎬 ${kind === 'fb' ? 'Facebook' : 'TikTok'} download`, link), mimetype: 'video/mp4' }, fwd), { quoted: msg });
+        return `📥 ${kind === 'fb' ? 'Facebook' : 'TikTok'} download — bhej diya!`;
+      } catch (err) {
+        console.error('[downloadByLink] yt-dlp send failed:', err.message);
+      }
+    }
   }
 
   // Spotify: link se gaane ka naam (oEmbed, free no-key), phir YouTube se audio.
@@ -2574,6 +2671,115 @@ async function handleCommand(ctx) {
       return `✊✋✌️ *Rock–Paper–Scissors*\nAap: ${map[you]}\nBot: ${map[mine]}\n\n${result}`;
     }
 
+    case 'guess': {
+      const arg = (args[0] || '').toLowerCase();
+      const key = replyJid;
+      if (arg === 'stop') {
+        if (!games.has(key) || games.get(key).type !== 'guess') return 'Abhi koi guess game nahi chal raha. Shuru karein: .guess';
+        const g = games.get(key);
+        games.delete(key);
+        return `🎮 Game khatam — number tha *${g.target}*. Dobara: .guess`;
+      }
+      let game = games.get(key);
+      if (!game || game.type !== 'guess') {
+        game = { type: 'guess', target: 1 + Math.floor(Math.random() * 100), tries: 0 };
+        games.set(key, game);
+        return `🔢 *Number Guess* — maine 1 se 100 ke beech ek number socha hai.\nAndaza lagayein: .guess 50\n(10 koshishein — band karne ke liye: .guess stop)`;
+      }
+      const n = Number(arg);
+      if (!arg || Number.isNaN(n) || n < 1 || n > 100) return 'Number 1-100 likhein: .guess 50';
+      game.tries++;
+      if (n === game.target) {
+        games.delete(key);
+        return `🎉 *Sahi! Number ${game.target} tha — ${game.tries} koshish me jeet gaye!*`;
+      }
+      if (game.tries >= 10) {
+        games.delete(key);
+        return `😅 *Koshishein khatam!* Number tha *${game.target}*. Dobara: .guess`;
+      }
+      return (n < game.target ? '📈 *Zyada hai!*' : '📉 *Kam hai!*') + ` (${game.tries}/10 koshishein)`;
+    }
+
+    case 'hangman': {
+      const arg = (args[0] || '').toLowerCase();
+      const key = replyJid;
+      const show = (g) => {
+        const word = g.word.split('').map((ch) => (g.guessed.has(ch) ? ch : '_')).join(' ');
+        return `🎯 *Hangman* — ${word}\nGalat: ${[...g.wrong].join(', ') || 'koi nahi'} (${g.wrong.size}/6)\nHarf likhein: .hangman a`;
+      };
+      if (arg === 'stop') {
+        if (!games.has(key) || games.get(key).type !== 'hangman') return 'Abhi koi hangman nahi chal raha. Shuru karein: .hangman';
+        const g = games.get(key);
+        games.delete(key);
+        return `🎮 Game khatam — lafz tha *${g.word}*. Dobara: .hangman`;
+      }
+      let game = games.get(key);
+      if (!game || game.type !== 'hangman') {
+        const word = HANGMAN_WORDS[Math.floor(Math.random() * HANGMAN_WORDS.length)];
+        game = { type: 'hangman', word, guessed: new Set(), wrong: new Set() };
+        games.set(key, game);
+        return `🎯 *Hangman* — lafz ${word.length} harf ka hai.\n` + show(game);
+      }
+      if (!arg || !/^[a-z]$/.test(arg)) return 'Sirf ek harf (a-z) likhein: .hangman a\n\n' + show(game);
+      if (game.guessed.has(arg) || game.wrong.has(arg)) return `Ye harf pehle use ho chuka hai.\n\n${show(game)}`;
+      if (game.word.includes(arg)) {
+        game.guessed.add(arg);
+        const done = game.word.split('').every((ch) => game.guessed.has(ch));
+        if (done) {
+          games.delete(key);
+          return `🎉 *Jeet gaye! Lafz tha: ${game.word}*`;
+        }
+        return `✅ *Sahi harf!*\n\n${show(game)}`;
+      }
+      game.wrong.add(arg);
+      if (game.wrong.size >= 6) {
+        games.delete(key);
+        return `😅 *Haar gaye!* Lafz tha *${game.word}*. Dobara: .hangman`;
+      }
+      return `❌ *Ghalat harf!*\n\n${show(game)}`;
+    }
+
+    case 'math': {
+      const arg = (args[0] || '').toLowerCase();
+      const key = replyJid;
+      const mkQ = () => {
+        const op = ['+', '-', '×'][Math.floor(Math.random() * 3)];
+        let a, b, ans;
+        if (op === '+') { a = 2 + Math.floor(Math.random() * 48); b = 2 + Math.floor(Math.random() * 48); ans = a + b; }
+        else if (op === '-') { a = 10 + Math.floor(Math.random() * 40); b = 2 + Math.floor(Math.random() * (a - 1)); ans = a - b; }
+        else { a = 2 + Math.floor(Math.random() * 11); b = 2 + Math.floor(Math.random() * 11); ans = a * b; }
+        return { text: `${a} ${op} ${b}`, ans };
+      };
+      const qText = (g) => `🔢 *Hisaab Quiz* (${g.asked + 1}/5)\n\n${g.questions[g.idx].text} = ?\n\nJawab likhein: .math 42`;
+      if (arg === 'stop') {
+        if (!games.has(key) || games.get(key).type !== 'math') return 'Abhi koi math quiz nahi chal raha. Shuru karein: .math';
+        const g = games.get(key);
+        games.delete(key);
+        return `🏆 Quiz khatam — score tha ${g.score}/${g.asked}. Dobara: .math`;
+      }
+      let game = games.get(key);
+      if (!game || game.type !== 'math') {
+        game = { type: 'math', questions: [mkQ(), mkQ(), mkQ(), mkQ(), mkQ()], idx: 0, score: 0, asked: 0 };
+        games.set(key, game);
+        return qText(game);
+      }
+      if (!arg) return qText(game);
+      const n = Number(arg);
+      if (Number.isNaN(n)) return 'Jawab number me likhein: .math 42';
+      const q = game.questions[game.idx];
+      const correct = n === q.ans;
+      if (correct) game.score++;
+      game.asked++;
+      let out = correct ? '✅ *Sahi jawab!*' : `❌ *Ghalat!* Sahi jawab: ${q.ans}`;
+      game.idx++;
+      if (game.idx >= game.questions.length) {
+        games.delete(key);
+        out += `\n\n🏆 *Quiz khatam! Score: ${game.score}/5*`;
+        return out;
+      }
+      return out + '\n\n' + qText(game);
+    }
+
     // ---------- UTILITY ----------
     case 'sticker': {
       const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
@@ -2718,17 +2924,19 @@ async function handleCommand(ctx) {
     }
 
     case 'blur':
-    case 'flip': {
+    case 'flip':
+    case 'gray': {
       if (!FFMPEG) return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
       const src = getImageSource(msg);
       if (!src) return 'Kisi photo par reply karke .' + command + ' likhein.';
       let buf;
       try { buf = await ctx.downloadMedia(src.wrapper); } catch (err) { console.error('[imgedit] download failed:', err.message); }
       if (!buf || !buf.length) return 'Photo download nahi ho saki. Dobara try karein.';
-      const out = await applyImageFilter(buf, command === 'blur' ? 'boxblur=10:2' : 'hflip');
+      const filter = command === 'blur' ? 'boxblur=10:2' : command === 'flip' ? 'hflip' : 'format=gray';
+      const out = await applyImageFilter(buf, filter);
       if (!out) return 'Photo edit karte waqt error aaya. Dobara try karein.';
       try {
-        await sock.sendMessage(replyJid, withFwd({ image: out, caption: mediaCaption(command === 'blur' ? '🌫️ Blur photo' : '↔️ Flip photo', '') }, fwd), { quoted: msg });
+        await sock.sendMessage(replyJid, withFwd({ image: out, caption: mediaCaption(command === 'blur' ? '🌫️ Blur photo' : command === 'flip' ? '↔️ Flip photo' : '⬛⬜ Black & white photo', '') }, fwd), { quoted: msg });
         return null;
       } catch (err) {
         console.error('[imgedit] send failed:', err.message);
@@ -3105,18 +3313,6 @@ async function handleCommand(ctx) {
       return `✅ ${command === 'setwelcome' ? 'Welcome' : 'Goodbye'} message save ho gaya:\n${rawArgs.slice(0, 500)}`;
     }
 
-    case 'setstatusreply': {
-      const err = needOwner();
-      if (err) return err;
-      // Khaali likhna = clear (ya .setstatusreply clear).
-      if (!rawArgs || rawArgs.toLowerCase() === 'clear' || rawArgs.toLowerCase() === 'off') {
-        ctx.updateSettings && ctx.updateSettings({ statusReply: '' });
-        return '✅ Status reply clear kar diya gaya — ab status par koi jawab nahi jayega.';
-      }
-      ctx.updateSettings && ctx.updateSettings({ statusReply: rawArgs.slice(0, 500) });
-      return `✅ Status reply save ho gaya (Auto Status Seen ON ho to har status par yehi jayega):\n${rawArgs.slice(0, 500)}`;
-    }
-
     case 'prefix': {
       const err = needOwner();
       if (err) return err;
@@ -3159,7 +3355,6 @@ async function handleCommand(ctx) {
         `🤖 AI auto-reply: ${onOff(s.aiAutoReply)}`,
         `🔑 AI key: ${s.aiApiKey ? 'set ✅' : 'nahi lagi ❌'}`,
         `👀 Auto-status: ${onOff(s.autoStatus)}`,
-        `💬 Status reply: ${s.statusReply ? s.statusReply.slice(0, 60) : '— (khaali)'}`,
         `🎨 Auto-emoji: ${onOff(s.autoEmoji)}`,
         `👋 Welcome: ${onOff(s.groupWelcome)}`,
         `👋 Goodbye: ${onOff(s.groupGoodbye)}`,
@@ -3319,6 +3514,7 @@ module.exports = {
   _downloadViaPiped: downloadViaPiped,
   _downloadViaInvidious: downloadViaInvidious,
   _searchYouTube: searchYouTube,
+  _searchYouTubeYtDlp: searchYouTubeYtDlp,
   // Games state (tests ke liye — production me sirf memory).
   _games: games,
   // Warn state (tests ke liye — production me sirf memory).

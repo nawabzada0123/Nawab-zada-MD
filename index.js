@@ -84,6 +84,14 @@ const { parseCommand, handleCommand, BOT_NAME, VERSION, PAIRING_URL, isOwner, is
 
 const PORT = Number(process.env.PORT || 3000);
 const BASE_SESSION_DIR = path.join(__dirname, 'session');
+// Per-number settings ka ALAG folder (v4.3.4) — session/ ke ANDAR NAHI.
+// Wajah: session/<number>/ poora folder 401 logout par delete hota hai aur
+// har Railway deploy par wipe hota hai, jis se settings (autoStatus,
+// autoRead, autoEmoji...) har re-pair par default OFF ho jati thin. Ye
+// folder session delete se bach jata hai — settings re-pair ke baad bhi
+// waisi ki waisi rehti hain. (Deploy wipe se bachne ka asal hal Railway
+// Volume hai; ye folder uske baghair 401/re-pair case theek karta hai.)
+const SETTINGS_DIR = path.join(__dirname, 'settings');
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 200);
 const PAIR_COOLDOWN_MS = 30_000;
 const VOICE_FILE = path.join(__dirname, 'voice-menu.ogg');
@@ -123,8 +131,7 @@ const DEFAULT_SETTINGS = {
   tagline: 'Apna WhatsApp Multi-Device Bot', // menu header ke neeche wali line
   voice: true,        // voice note ONLY with .menu/.list (owner order 2026-12-04) — auto-replies ko kabhi voice nahi milti
   autoReply: false,   // reply to plain non-command messages — default OFF (owner order 2026-12-04: jo chahe settings link se ON kare)
-  autoStatus: false,  // Auto Status Seen — status dekhein + react (default NO)
-  statusReply: '',    // Auto Status Reply — status par ye text jawab dein (khaali = koi jawab nahi)
+  autoStatus: false,  // Auto Status Seen — status dekhein + LIKE (default NO)
   autoEmoji: true,    // SIRF dusron ke messages par RANDOM emoji react — owner ke apne messages par KABHI nahi (owner order 2026-12-04: sirf jo aadmi bot number par message kare, usi par emoji jaye)
   groupWelcome: true, // group welcome (Phase 1 behaviour)
   groupGoodbye: true, // group goodbye
@@ -148,7 +155,7 @@ const DEFAULT_SETTINGS = {
 };
 // channelLink BOOL_KEYS me NAHI hai — use koi API/command band nahi kar sakta.
 const BOOL_KEYS = ['voice', 'autoReply', 'autoStatus', 'autoEmoji', 'groupWelcome', 'groupGoodbye', 'antiDelete', 'autoRead', 'antiViewOnce', 'antiLink', 'antiBadword', 'antiCall', 'aiAutoReply'];
-const STRING_KEYS = ['botName', 'ownerName', 'ownerNumber', 'tagline', 'welcomeText', 'goodbyeText', 'statusReply', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode', 'prefix'];
+const STRING_KEYS = ['botName', 'ownerName', 'ownerNumber', 'tagline', 'welcomeText', 'goodbyeText', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode', 'prefix'];
 const ARRAY_KEYS = ['banned', 'sudo'];
 const SETTING_KEYS = [...BOOL_KEYS, ...STRING_KEYS, ...ARRAY_KEYS];
 
@@ -197,7 +204,15 @@ function applySettingsPatch(current, incoming) {
   return next;
 }
 
+// v4.3.4: settings ab settings/<number>.json me hain (project root),
+// session/<number>/settings.json me NAHI — taake 401 logout ya re-pair
+// par settings wipe na hon. Purani jagah par file mili to use parh kar
+// nayi jagah migrate kar dete hain (ek dafa).
 function settingsPath(number) {
+  return path.join(SETTINGS_DIR, number + '.json');
+}
+
+function legacySettingsPath(number) {
   return path.join(BASE_SESSION_DIR, number, 'settings.json');
 }
 
@@ -205,14 +220,19 @@ function loadSettings(number) {
   try {
     const saved = JSON.parse(fs.readFileSync(settingsPath(number), 'utf8'));
     return applySettingsPatch({ ...DEFAULT_SETTINGS }, saved);
+  } catch { /* nayi jagah nahi — purani jagah check karein */ }
+  try {
+    const saved = JSON.parse(fs.readFileSync(legacySettingsPath(number), 'utf8'));
+    const merged = applySettingsPatch({ ...DEFAULT_SETTINGS }, saved);
+    try { saveSettings(number, merged); } catch { /* migrate fail ho to bhi chalein */ }
+    return merged;
   } catch {
     return { ...DEFAULT_SETTINGS };
   }
 }
 
 function saveSettings(number, settings) {
-  const dir = path.join(BASE_SESSION_DIR, number);
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(SETTINGS_DIR, { recursive: true });
   fs.writeFileSync(settingsPath(number), JSON.stringify(settings, null, 2));
 }
 
@@ -277,13 +297,17 @@ async function handleCall(session, call) {
   return true;
 }
 
-// Auto Status Seen + Auto Status Reply.
+// Auto Status Seen + LIKE.
 // Status message ho to true return karta hai (handled). Apne khud ke
 // status (fromMe) ko kabhi nahi chheerta.
-// autoStatus OFF ho to status ko bilkul ignore karta hai — na view, na react.
-// autoStatus ON ho to status view karta hai (readMessages) + random emoji
-// react karta hai; aur statusReply khaali na ho to status owner ko usi text ka jawab
-// bhejta hai (status reply — quoted).
+// autoStatus OFF ho to status ko bilkul ignore karta hai — na view, na like.
+// autoStatus ON ho to status view karta hai (readMessages) + status par
+// LIKE bhejta hai (❤️ heart react — WhatsApp par status Like dabane jaisa;
+// v4.4.0: pehle random emoji react hota tha, owner order 2026-12-05:
+// status par emoji NAHI, sirf LIKE).
+// Owner order 2026-12-05 ~18:06 PKT (clarified): status par INBOX MEIN
+// KOI MESSAGE NAHI — sirf seen + LIKE. Is liye yahan koi text reply
+// nahi bheja jata (purana statusReply feature hata diya gaya).
 async function handleStatus(session, msg) {
   if (msg.key.remoteJid !== 'status@broadcast') return false;
   if (msg.key.fromMe) return true;
@@ -292,20 +316,10 @@ async function handleStatus(session, msg) {
   if (!settings.autoStatus) return true;
   try {
     await sock.readMessages([msg.key]); // mark viewed (Auto Status Seen)
-    await sock.sendMessage(msg.key.remoteJid, { react: { text: pickRandomEmoji(), key: msg.key } });
+    // Status LIKE — ❤️ heart react (WhatsApp status Like button jaisa).
+    await sock.sendMessage(msg.key.remoteJid, { react: { text: '❤️', key: msg.key } });
   } catch (err) {
     log('auto-status failed:', err.message);
-  }
-  const replyText = (settings.statusReply || '').trim();
-  if (replyText) {
-    const owner = msg.key.participant || null;
-    if (owner) {
-      try {
-        await sock.sendMessage(owner, { text: replyText }, { quoted: msg });
-      } catch (err) {
-        log('auto-status reply failed:', err.message);
-      }
-    }
   }
   return true;
 }
@@ -459,6 +473,22 @@ const sessions = new Map();
 let lastPairAtByNumber = new Map();
 let serverStartedAt = Date.now();
 
+// Disconnect diagnostics (v4.3.4) — aakhri disconnects ka record.
+// Session delete hone par bhi YE record rehta hai (sessions map se bahar
+// hai), taake /status se pata chale ke WhatsApp ne kyun logout kiya.
+// Nayi se purani, zyada se zyada 5 entries.
+const lastDisconnects = [];
+function recordDisconnect(number, code, loggedOut, errorText) {
+  lastDisconnects.unshift({
+    number: maskNumber(number),
+    code: code === undefined || code === null ? null : code,
+    loggedOut: !!loggedOut,
+    error: errorText || '',
+    at: new Date().toISOString(),
+  });
+  while (lastDisconnects.length > 5) lastDisconnects.pop();
+}
+
 const env = {
   OWNER_NUMBER: process.env.OWNER_NUMBER || '',
   AI_API_KEY: process.env.AI_API_KEY || '',
@@ -595,6 +625,42 @@ async function sendVoiceNote(sock, jid, fwdCtx, file = VOICE_FILE) {
   }
 }
 
+// Voice guidance (owner order 2026-12-05 ~18:06 PKT, LAZMI):
+// khaas / high-level commands (.ai aur doosre MAIN commands) par,
+// command use karte hi pehle ek voice note jaye jo bataye command
+// kaise use karein — phir uska output/answer aaye. .menu/.list ki
+// apni voice hai, un par double voice nahi (wo is map me nahi hain).
+// Files: voice-guide-<command>.ogg (pre-recorded, v2/ me).
+const VOICE_GUIDE_FILES = {
+  ai: 'voice-guide-ai.ogg',
+  gpt: 'voice-guide-gpt.ogg',
+  gemini: 'voice-guide-gemini.ogg',
+  chatgpt: 'voice-guide-chatgpt.ogg',
+  deepseek: 'voice-guide-deepseek.ogg',
+  study: 'voice-guide-study.ogg',
+  imagine: 'voice-guide-imagine.ogg',
+  flux: 'voice-guide-flux.ogg',
+  play: 'voice-guide-play.ogg',
+  playv: 'voice-guide-playv.ogg',
+  video: 'voice-guide-video.ogg',
+  song: 'voice-guide-song.ogg',
+  download: 'voice-guide-download.ogg',
+  fb: 'voice-guide-fb.ogg',
+  tiktok: 'voice-guide-tiktok.ogg',
+};
+
+async function sendVoiceGuide(sock, jid, number, command) {
+  const file = VOICE_GUIDE_FILES[command];
+  if (!file) return false;
+  try {
+    const fwdCtx = forwardContextInfo(await getChannelForward(number));
+    return await sendVoiceNote(sock, jid, fwdCtx, path.join(__dirname, file));
+  } catch (err) {
+    log('voice guide failed:', err.message);
+    return false;
+  }
+}
+
 async function startSocket(number) {
   const existing = sessions.get(number);
   if (existing && existing.sock) return existing.sock;
@@ -669,7 +735,14 @@ async function startSocket(number) {
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
-      log('closed', maskNumber(number) + ', code:', code, loggedOut ? '(logged out)' : '(will reconnect)');
+      const errText = lastDisconnect?.error
+        ? String(lastDisconnect.error.message || lastDisconnect.error)
+        : '';
+      // v4.3.4: poora close error log karein + record rakhein (session
+      // delete hone par bhi /status me dikhe — 401 hai ya kuch aur).
+      log('closed', maskNumber(number) + ', code:', code, loggedOut ? '(logged out)' : '(will reconnect)', 'error:', errText);
+      try { log('close detail:', JSON.stringify({ code, loggedOut, message: errText, data: lastDisconnect?.error?.data || null })); } catch { /* ignore */ }
+      recordDisconnect(number, code, loggedOut, errText);
       session.sock = null;
       session.state = 'stopped';
       if (!loggedOut) {
@@ -929,6 +1002,11 @@ async function onMessage(number, msg) {
     // error user ko kabhi raw text me nahi jata — sirf chhota saaf message.
     let reply = null;
     try {
+      // Voice guidance (owner order 2026-12-05 ~18:06 PKT, LAZMI):
+      // main command par pehle guide voice note, phir output/answer.
+      // sendVoiceGuide khud fail-safe hai (file na ho ya channel na
+      // mile to bhi command chalegi) — is liye yahan await safe hai.
+      await sendVoiceGuide(sock, jid, number, parsed.command);
       reply = await handleCommand({
       sock,
       msg,
@@ -1062,10 +1140,13 @@ app.get('/status', async (req, res) => {
     uptimeSec: Math.floor((Date.now() - serverStartedAt) / 1000),
     maxSessions: MAX_SESSIONS,
     ytdlp,
+    // v4.3.4: aakhri disconnects (nayi se purani, max 5) — session delete
+    // hone par bhi rehte hain, taake pata chale WhatsApp ne kyun nikala.
+    lastDisconnects,
   });
 });
 
-// ---------- settings (per user, saved in session/<number>/settings.json) ----------
+// ---------- settings (per user, saved in settings/<number>.json, v4.3.4) ----------
 
 app.get('/settings', (req, res) => {
   const number = cleanNumber(req.query.number);
@@ -1126,6 +1207,12 @@ app.get('/backup', (req, res) => {
   } catch (err) {
     return res.status(500).json({ error: 'Backup parhte waqt error: ' + err.message });
   }
+  // v4.3.4: settings ab session/ me nahi, settings/<number>.json me hain —
+  // backup me wo bhi shamil karein taake restore par settings wapas milen.
+  try {
+    files['settings.json'] = JSON.parse(fs.readFileSync(settingsPath(number), 'utf8'));
+    found++;
+  } catch { /* settings file na ho to skip */ }
   if (!found) {
     return res.status(404).json({ error: 'Session files nahi milin — dobara pair karein.' });
   }
@@ -1135,7 +1222,7 @@ app.get('/backup', (req, res) => {
     version: VERSION,
     number,
     backedUpAt: new Date().toISOString(),
-    restoreNote: 'Is JSON se har file ko wapas session/<number>/ me same naam se rakh dein, phir server restart karein.',
+    restoreNote: 'Is JSON se har file ko wapas session/<number>/ me same naam se rakh dein (settings.json ko settings/<number>.json me rakhein), phir server restart karein.',
     files,
   });
 });
@@ -1200,4 +1287,4 @@ app.listen(PORT, () => {
 
 // Tests ke liye export (server phir bhi chalu hota hai — test process
 // end par process.exit karta hai).
-module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, localGreetingReply, sendPairWelcome, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, _sessions: sessions };
+module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, localGreetingReply, sendPairWelcome, sendVoiceGuide, VOICE_GUIDE_FILES, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, _sessions: sessions };

@@ -94,6 +94,12 @@ const MODE_FIELD = 'setMode';
 
 let envDefaults = { aiApiUrl: '', aiModel: '' }; // GET /config se aate hain
 let savedAiKeySet = false; // loadSettings se pata chalta hai (key kabhi dikhate nahi)
+let settingsLoaded = false; // Save tab enable hota hai jab loadSettings kamyab ho (v4.3.3: save-before-load race — load se pehle Save dabane se defaults saved settings par overwrite ho jate thay, ON→OFF wipe)
+
+function setSaveEnabled(v) {
+  const btn = $('saveSettingsBtn');
+  if (btn) btn.disabled = !v;
+}
 
 let countdownTimer = null;
 let pairPollTimer = null;
@@ -165,19 +171,33 @@ async function loadSettings(number) {
     setSettingsMsg('Pehle upar apna paired number likhein.', 'err');
     return;
   }
+  // Naya load shuru — purana loaded state khatam, Save band.
+  settingsLoaded = false;
+  setSaveEnabled(false);
   setSettingsMsg('Settings load ho rahi hain…', '');
   try {
     const res = await fetch(backendUrl().replace(/\/$/, '') + '/settings?number=' + encodeURIComponent(number), { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
     fillSettings(data.settings || {});
+    settingsLoaded = true;
+    setSaveEnabled(true);
     setSettingsMsg('Settings load ho gayin — badal kar Save dabayein.', 'ok');
   } catch (e) {
+    // Load fail — Save band rehta hai, taake defaults saved settings par
+    // overwrite na karein. Dobara Load dabayein.
+    settingsLoaded = false;
+    setSaveEnabled(false);
     setSettingsMsg('Settings load nahi ho sakin: ' + e.message, 'err');
   }
 }
 
 async function saveSettings() {
+  // Save-before-load guard — load kamyab hue baghair Save nahi hota.
+  if (!settingsLoaded) {
+    setSettingsMsg('Pehle Load Settings se settings load karein — phir Save hoga.', 'err');
+    return;
+  }
   const number = settingsNumber.value.replace(/\D/g, '');
   if (number.length < 7 || number.length > 15) {
     setSettingsMsg('Sahi number likhein — country code ke saath, sirf digits.', 'err');
@@ -328,6 +348,8 @@ $('copyBtn').addEventListener('click', async () => {
 });
 $('loadSettingsBtn').addEventListener('click', () => loadSettings(settingsNumber.value));
 $('saveSettingsBtn').addEventListener('click', saveSettings);
+// Save shuru me band — sirf loadSettings kamyab hone par khulta hai.
+setSaveEnabled(false);
 $('clearAiKeyBtn').addEventListener('click', async () => {
   const number = settingsNumber.value.replace(/\D/g, '');
   if (number.length < 7 || number.length > 15) {

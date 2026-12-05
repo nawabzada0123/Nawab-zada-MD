@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.3.2';
+const VERSION = '4.3.3';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -1182,6 +1182,12 @@ async function downloadViaInvidious(ytUrl, wantVideo) {
 // itag 18 = 11,829,048 bytes real MP4 (~4s); us se ffmpeg se 128k mp3 =
 // 3,409,848 bytes real audio. Audio ke liye itag 18 download karke ffmpeg
 // se mp3 nikaalte hain; video ke liye itag 18 seedha bhejte hain.
+// PLAYER CLIENTS — VM se test (2026-12-04, video BadBAMnPX0I, 216s):
+// android = OK (5 formats, itag 18); tv_embedded = OK (48 formats, itag
+// 140 audio 3,495,098 B / 14s, 360p merge 9,353,344 B / 12s); ios = FAIL
+// ("Requested format is not available"); web = FAIL (wahi error). Is
+// liye chain: Android → tv_embedded → default client; ios/web kabhi use
+// nahi hote.
 // Binary: bin/yt-dlp (postinstall download karta hai, ya repo me shipped;
 // PyInstaller standalone hai — system python nahi chahiye). Binary na mile
 // to null — purani chain chalti hai, kabhi crash nahi.
@@ -1206,25 +1212,80 @@ function findYtDlp() {
   return null;
 }
 
+// ---------- yt-dlp diagnostic (v4.3.3) ----------
+// Railway par .play fail hone ki wajah ka pata nahi chalta tha — code
+// saari errors chhupa deta tha (zero observability). Ye diagnostic
+// batata hai: binary mili? chalti hai? version kya hai? aakhri download
+// kis stage par fail hua? /status aur .alive is ko dikhate hain. User ko
+// kabhi technical jargon nahi milta — sirf ek chhoti line.
+let lastYtDlpError = ''; // runYtDlp ki aakhri failure ka stderr tail
+let lastDownloadDiag = null; // { stage, error, at } — downloadYouTube likhta hai
+let ytdlpProbeCache = null; // { at, probe } — binary probe 5 min cache
+function noteDownloadDiag(stage, error) {
+  lastDownloadDiag = { stage, error: error ? String(error).slice(0, 200) : null, at: new Date().toISOString() };
+}
+
 function runYtDlp(args, timeoutMs = 150000) {
   const bin = findYtDlp();
-  if (!bin) return Promise.resolve(null);
+  if (!bin) { lastYtDlpError = 'binary nahi mili'; return Promise.resolve(null); }
   return new Promise((resolve) => {
     let done = false;
     const finish = (r) => { if (!done) { done = true; resolve(r); } };
     let p;
     try {
       p = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch { return finish(null); }
+    } catch (e) { lastYtDlpError = 'spawn failed: ' + (e.message || e); return finish(null); }
     let errText = '';
     p.stderr.on('data', (d) => { errText += d.toString(); });
-    p.on('error', () => finish(null));
-    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null); }, timeoutMs);
+    p.on('error', (e) => { lastYtDlpError = 'spawn error: ' + (e.message || e); finish(null); });
+    const timer = setTimeout(() => {
+      lastYtDlpError = `timeout ${Math.round(timeoutMs / 1000)}s`;
+      try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null);
+    }, timeoutMs);
     p.on('close', (code) => {
       clearTimeout(timer);
-      finish(code === 0 ? { code, errText: errText.slice(-500) } : null);
+      if (code === 0) return finish({ code, errText: errText.slice(-500) });
+      const tail = errText.trim().split('\n').slice(-3).join(' | ').slice(-300);
+      lastYtDlpError = tail ? `exit ${code}: ${tail}` : `exit ${code}`;
+      finish(null);
     });
   });
+}
+
+// yt-dlp binary ki haalat — presence, executability, version. Binary
+// probe 5 min cache hota hai (pairing page /status har 5s poll karta
+// hai); lastError/lastDownload har call par fresh attach hote hain.
+async function getYtDlpStatus() {
+  const fresh = { lastError: lastYtDlpError || null, lastDownload: lastDownloadDiag };
+  if (ytdlpProbeCache && Date.now() - ytdlpProbeCache.at < 5 * 60 * 1000) {
+    return { ...ytdlpProbeCache.probe, ...fresh };
+  }
+  const bin = findYtDlp();
+  const probe = { present: !!bin, executable: false, version: null, error: null };
+  if (!bin) {
+    probe.error = 'binary nahi mili';
+  } else {
+    try { fs.accessSync(bin, fs.constants.X_OK); probe.executable = true; }
+    catch { probe.error = 'binary executable nahi'; }
+    if (probe.executable) {
+      const v = await new Promise((resolve) => {
+        let done = false;
+        const finish = (r) => { if (!done) { done = true; resolve(r); } };
+        let p;
+        try { p = spawn(bin, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'] }); }
+        catch (e) { lastYtDlpError = 'version spawn failed: ' + (e.message || e); return finish(null); }
+        let out = '';
+        p.stdout.on('data', (d) => { if (out.length < 200) out += d.toString(); });
+        p.on('error', (e) => { lastYtDlpError = 'version error: ' + (e.message || e); finish(null); });
+        const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null); }, 10000);
+        p.on('close', (code) => { clearTimeout(timer); finish(code === 0 ? out.trim().split('\n')[0] : null); });
+      });
+      if (v) probe.version = v;
+      else probe.error = lastYtDlpError || 'version nahi mili';
+    }
+  }
+  ytdlpProbeCache = { at: Date.now(), probe };
+  return { ...probe, ...fresh };
 }
 
 // yt-dlp se sirf video info (duration) lena — download nahi. Lambi video
@@ -1233,30 +1294,37 @@ function runYtDlp(args, timeoutMs = 150000) {
 async function ytDlpDuration(ytUrl) {
   const bin = findYtDlp();
   if (!bin) return null;
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (r) => { if (!done) { done = true; resolve(r); } };
-    let p;
-    try {
-      p = spawn(bin, ['--no-warnings', '--no-playlist',
-        '--extractor-args', 'youtube:player_client=android',
-        '--dump-single-json', '--no-download', ytUrl],
-        { stdio: ['ignore', 'pipe', 'pipe'] });
-    } catch { return finish(null); }
-    let out = '';
-    p.stdout.on('data', (d) => { if (out.length < 2 * 1024 * 1024) out += d.toString(); });
-    p.on('error', () => finish(null));
-    const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null); }, 30000);
-    p.on('close', (code) => {
-      clearTimeout(timer);
-      if (code !== 0) return finish(null);
+  // Pehle Android, phir tv_embedded (VM se verify: ios/web fail hote
+  // hain; tv_embedded 48 formats deta hai — Railway par Android fail
+  // ho to duration phir bhi mile).
+  for (const client of ['android', 'tv_embedded']) {
+    const dur = await new Promise((resolve) => {
+      let done = false;
+      const finish = (r) => { if (!done) { done = true; resolve(r); } };
+      let p;
       try {
-        const j = JSON.parse(out);
-        const d = Number(j.duration);
-        finish(Number.isFinite(d) && d > 0 ? d : null);
-      } catch { finish(null); }
+        p = spawn(bin, ['--no-warnings', '--no-playlist',
+          '--extractor-args', `youtube:player_client=${client}`,
+          '--dump-single-json', '--no-download', ytUrl],
+          { stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch { return finish(null); }
+      let out = '';
+      p.stdout.on('data', (d) => { if (out.length < 2 * 1024 * 1024) out += d.toString(); });
+      p.on('error', () => finish(null));
+      const timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* ignore */ } finish(null); }, 30000);
+      p.on('close', (code) => {
+        clearTimeout(timer);
+        if (code !== 0) return finish(null);
+        try {
+          const j = JSON.parse(out);
+          const d = Number(j.duration);
+          finish(Number.isFinite(d) && d > 0 ? d : null);
+        } catch { finish(null); }
+      });
     });
-  });
+    if (dur !== null) return dur;
+  }
+  return null;
 }
 
 async function downloadViaYtDlp(ytUrl, wantVideo) {
@@ -1300,7 +1368,47 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
             return { kind: 'audio', buffer: mp3low, mimetype: 'audio/mpeg', ext: '.mp3' };
           }
         }
-        // Attempt 1 se media nahi bana — neeche attempt 2 try hoti hai.
+        // Attempt 1 se media nahi bana — neeche attempt 1b try hoti hai.
+      }
+    }
+    // Attempt 1b — tv_embedded client (VM se verify 2026-12-04: ios aur
+    // web FAIL — "Requested format is not available"; tv_embedded 48
+    // formats deta hai: itag 140 audio (3,495,098 B, 14s) + 360p video
+    // merge (9,353,344 B, 12s)). Railway par Android fail ho to ye
+    // doosra rasta hai — alag player API, datacenter block se bachne ka
+    // behtar chance.
+    const outFileTv = path.join(dir, 'media-tv.mp4');
+    if (!wantVideo) {
+      const aTv = await runYtDlp([
+        '--no-warnings', '--no-playlist',
+        '--extractor-args', 'youtube:player_client=tv_embedded',
+        '--max-filesize', '15M',
+        '-f', 'bestaudio[ext=m4a]/bestaudio', '-o', outFileTv, ytUrl,
+      ], 120000);
+      if (aTv && fs.existsSync(outFileTv)) {
+        const buf = fs.readFileSync(outFileTv);
+        if (buf && buf.length && buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+          return { kind: 'audio', buffer: buf, mimetype: 'audio/mp4', ext: '.m4a' };
+        }
+      }
+    } else {
+      const aTvArgs = FFMPEG
+        ? ['--no-warnings', '--no-playlist',
+          '--extractor-args', 'youtube:player_client=tv_embedded',
+          '--max-filesize', '15M',
+          '-f', 'bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]',
+          '--ffmpeg-location', FFMPEG, '--merge-output-format', 'mp4',
+          '-o', outFileTv, ytUrl]
+        : ['--no-warnings', '--no-playlist',
+          '--extractor-args', 'youtube:player_client=tv_embedded',
+          '--max-filesize', '15M',
+          '-f', 'best[height<=360][ext=mp4]/18', '-o', outFileTv, ytUrl];
+      const aTv = await runYtDlp(aTvArgs, 120000);
+      if (aTv && fs.existsSync(outFileTv)) {
+        const buf = fs.readFileSync(outFileTv);
+        if (buf && buf.length && buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+          return { kind: 'video', buffer: buf, mimetype: 'video/mp4', ext: '.mp4' };
+        }
       }
     }
     // Attempt 2 — default client (is VM se kaam karta hai; Railway par
@@ -1348,10 +1456,12 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
   }
 }
 
-// YouTube download ki poori chain: yt-dlp (Android client, itag 18) →
-// ytdl-core (retry ke saath) → Cobalt (instances rotate) → Piped
-// (instances rotate) → Invidious (instances rotate) → null (phir caller
-// short honest text deta hai — kabhi link nahi).
+// YouTube download ki poori chain: yt-dlp (Android itag 18 → tv_embedded
+// itag 140/360p → default client) → ytdl-core (retry ke saath) → Cobalt
+// (instances rotate) → Piped (instances rotate) → Invidious (instances
+// rotate) → null (phir caller short honest text deta hai — kabhi link
+// nahi). Har stage ki failure noteDownloadDiag me record hoti hai —
+// /status aur .alive se pata chalta hai ke kahan atka (v4.3.3).
 // Time budget: poori chain 180s se zyada nahi ghumti — lambi/bekar video
 // par har fallback ke timeouts khana band; budget khatam ho to foran null.
 async function downloadYouTube(ytUrl, wantVideo) {
@@ -1365,23 +1475,30 @@ async function downloadYouTube(ytUrl, wantVideo) {
   if (findYtDlp()) {
     const dur = await ytDlpDuration(ytUrl);
     if (dur !== null) {
-      if (wantVideo && dur > 300) return null;
-      if (!wantVideo && dur > 2700) return null;
+      if (wantVideo && dur > 300) { noteDownloadDiag('duration-guard', 'video lambi hai (16MB cap)'); return null; }
+      if (!wantVideo && dur > 2700) { noteDownloadDiag('duration-guard', 'audio lamba hai (16MB cap)'); return null; }
     }
   }
   const ytdlp = await downloadViaYtDlp(ytUrl, wantVideo);
-  if (ytdlp) return ytdlp;
+  if (ytdlp) { noteDownloadDiag('yt-dlp', null); return ytdlp; }
+  noteDownloadDiag('yt-dlp', lastYtDlpError || 'download nahi hua');
   if (overBudget()) return null;
   const ytdl = await downloadYouTubeYtdl(ytUrl, wantVideo);
-  if (ytdl) return ytdl;
+  if (ytdl) { noteDownloadDiag('ytdl-core', null); return ytdl; }
+  noteDownloadDiag('ytdl-core', 'getInfo/download fail');
   if (overBudget()) return null;
   const cobalt = await downloadViaCobalt(ytUrl, wantVideo);
-  if (cobalt) return cobalt;
+  if (cobalt) { noteDownloadDiag('cobalt', null); return cobalt; }
+  noteDownloadDiag('cobalt', 'instances fail');
   if (overBudget()) return null;
   const piped = await downloadViaPiped(ytUrl, wantVideo);
-  if (piped) return piped;
+  if (piped) { noteDownloadDiag('piped', null); return piped; }
+  noteDownloadDiag('piped', 'instances fail');
   if (overBudget()) return null;
-  return downloadViaInvidious(ytUrl, wantVideo);
+  const inv = await downloadViaInvidious(ytUrl, wantVideo);
+  if (inv) { noteDownloadDiag('invidious', null); return inv; }
+  noteDownloadDiag('invidious', 'instances fail');
+  return null;
 }
 
 // .play = audio, .playv/.video = video, .song = audio.
@@ -1955,7 +2072,7 @@ async function handleCommand(ctx) {
     let next;
     if (arg === 'on') next = true;
     else if (arg === 'off') next = false;
-    else next = !cur;
+    else return cur; // bina arg ke kabhi toggle nahi — sirf report (2026-12-04: bare `.autoread` chup chaap ON kar deta tha)
     const saved = ctx.updateSettings ? ctx.updateSettings({ [key]: next }) : null;
     return saved ? saved[key] : next;
   }
@@ -2025,13 +2142,24 @@ async function handleCommand(ctx) {
 
     case 'alive': {
       const ms = Date.now() - (ctx.startedAt || Date.now());
+      // yt-dlp diagnostic — ek chhoti line, koi technical jargon nahi.
+      let dlLine = '📥 yt-dlp: —';
+      try {
+        const dl = await getYtDlpStatus();
+        dlLine = !dl.present
+          ? '📥 yt-dlp: ❌ binary nahi mili'
+          : !dl.executable
+            ? '📥 yt-dlp: ❌ binary chal nahi rahi'
+            : `📥 yt-dlp: ✅ v${dl.version || '?'}`;
+      } catch { /* diagnostic fail ho to alive phir bhi chale */ }
       return (
         `🤖 *${botDisplayName(ctx)}* — Online ✅\n` +
         `👤 Owner: ${ownerDisplayName(ctx)}\n` +
         `⏱️ Uptime: ${formatUptime(ms)}\n` +
         `📊 Commands: ${COMMANDS.length}\n` +
         `🛡️ Mode: ${ctx.settings?.mode || 'public'}\n` +
-        `🏷️ Version: ${VERSION}`
+        `🏷️ Version: ${VERSION}\n` +
+        dlLine
       );
     }
 
@@ -2952,7 +3080,15 @@ async function handleCommand(ctx) {
       };
       const key = keyMap[command];
       const arg = (args[0] || '').toLowerCase();
-      const val = toggleSetting(key, arg === 'on' ? 'on' : arg === 'off' ? 'off' : undefined);
+      // Bare command (koi on/off nahi) = sirf REPORT, kabhi toggle nahi.
+      // Pehle bare likhne se value FLIP ho jati thi — check karne ke liye
+      // bheja gaya `.autoread` chup chaap ON kar deta tha (2026-12-04:
+      // Boss ke number par auto-read/status isi tarah ON hue thay).
+      if (arg !== 'on' && arg !== 'off') {
+        const cur = ctx.settings?.[key];
+        return `⚙️ *${command}* abhi ${cur ? 'ON ✅' : 'OFF ❌'} hai.\nBadalne ke liye: .${command} on ya .${command} off`;
+      }
+      const val = toggleSetting(key, arg);
       return `⚙️ *${command}* ab ${val ? 'ON ✅' : 'OFF ❌'} hai.`;
     }
 
@@ -3177,6 +3313,8 @@ module.exports = {
   _downloadYouTube: downloadYouTube,
   _downloadViaYtDlp: downloadViaYtDlp,
   _ytDlpDuration: ytDlpDuration,
+  // yt-dlp diagnostic — /status aur .alive ke liye (v4.3.3).
+  getYtDlpStatus,
   _downloadViaCobalt: downloadViaCobalt,
   _downloadViaPiped: downloadViaPiped,
   _downloadViaInvidious: downloadViaInvidious,

@@ -80,7 +80,7 @@ const {
   downloadMediaMessage,
 } = require('@whiskeysockets/baileys');
 
-const { parseCommand, handleCommand, BOT_NAME, VERSION, PAIRING_URL, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption } = require('./commands');
+const { parseCommand, handleCommand, BOT_NAME, VERSION, PAIRING_URL, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption, getYtDlpStatus } = require('./commands');
 
 const PORT = Number(process.env.PORT || 3000);
 const BASE_SESSION_DIR = path.join(__dirname, 'session');
@@ -1038,7 +1038,7 @@ app.get('/channel-poster.webp', (req, res) => {
   res.sendFile(path.join(__dirname, 'channel-poster.webp'));
 });
 
-app.get('/status', (req, res) => {
+app.get('/status', async (req, res) => {
   const list = [...sessions.entries()].map(([number, s]) => ({
     number: maskNumber(number), // masked: only last 2 digits
     state: s.state,
@@ -1047,6 +1047,10 @@ app.get('/status', (req, res) => {
   const pairedCount = list.filter((s) => s.paired).length;
   const anyOpen = list.some((s) => s.state === 'open');
   const anyConnecting = list.some((s) => s.state === 'connecting');
+  // yt-dlp diagnostic (v4.3.3) — binary mili? chalti hai? version? aakhri
+  // download kahan fail hua? Fail ho to /status phir bhi 200 deta hai.
+  let ytdlp = { present: false, executable: false, version: null, error: 'diagnostic nahi chala' };
+  try { ytdlp = await getYtDlpStatus(); } catch { /* ignore */ }
   res.json({
     bot: BOT_NAME,
     version: VERSION,
@@ -1057,6 +1061,7 @@ app.get('/status', (req, res) => {
     pairedCount,
     uptimeSec: Math.floor((Date.now() - serverStartedAt) / 1000),
     maxSessions: MAX_SESSIONS,
+    ytdlp,
   });
 });
 

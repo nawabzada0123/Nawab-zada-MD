@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.4.0';
+const VERSION = '4.5.0';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -405,11 +405,12 @@ function resolveAI(ctx) {
 // GET tez hai (is VM se verify: "2+2" ka jawab 0.9s me). Do quirks
 // is VM se verify hue: (1) prompt me newline (%0A) ho to GET route
 // 404 deta hai — is liye GET se pehle newlines ko space bana dete
-// hain; (2) 402 = us model ki free quota khatam — teeno models
-// (default, openai, mistral) ek ke baad ek try hote hain, phir POST
-// fallback. Sab fail ho to { ok:false } — kabhi fake jawab nahi.
+// hain; (2) 402 = us model ki free quota khatam — dono models
+// (default, openai) ek ke baad ek try hote hain, phir POST
+// fallback. 'mistral' hata diya gaya (v4.5.0: wo model Classic API
+// par hai hi nahi — 404 deta hai). Sab fail ho to { ok:false } — kabhi fake jawab nahi.
 const POLLI_TEXT_URL = 'https://text.pollinations.ai/';
-const POLLI_TEXT_MODELS = ['', 'openai', 'mistral'];
+const POLLI_TEXT_MODELS = ['', 'openai'];
 async function askAIFree(prompt) {
   const flat = String(prompt).replace(/\s*\n\s*/g, ' ').replace(/\s+/g, ' ').trim();
   for (const model of POLLI_TEXT_MODELS) {
@@ -1618,7 +1619,16 @@ async function playMedia(ctx, wantVideo) {
 
   // 2) Built-in YouTube downloader — koi API nahi chahiye.
   const media = await downloadYouTube(found.url, wantVideo);
-  if (!media) return failReply;
+  if (!media) {
+    // Duration guard ne roka ho to wajah saaf bataein — dobara try
+    // karne se lambi video chhoti nahi hogi (v4.5.0 audit).
+    if (lastDownloadDiag?.stage === 'duration-guard') {
+      return wantVideo
+        ? `🎬 *${found.title}*\n\nYe video bohat lambi hai — WhatsApp par sirf ~4.5 minute tak ki video bhej sakte hain (16 MB limit). Chhota clip ya koi aur naam try karein.`
+        : `🎵 *${found.title}*\n\nYe audio bohat lamba hai — WhatsApp par sirf ~45 minute tak ka audio bhej sakte hain (16 MB limit). Chhota gaana ya koi aur naam try karein.`;
+    }
+    return failReply;
+  }
   try {
     if (media.kind === 'video') {
       await sock.sendMessage(
@@ -2127,7 +2137,7 @@ async function downloadByLink(ctx, link, kind) {
 
   const api = (env.DOWNLOADER_API_URL || '').trim();
   if (!api) {
-    return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
+    return 'Is link ka media downloader API ke baghair nahi mil sakta — API abhi set nahi hai.';
   }
   const urls = await callDownloaderApi(api, link);
   const mediaUrl = urls?.videoUrl || urls?.audioUrl || urls?.anyUrl;
@@ -2350,7 +2360,7 @@ async function handleCommand(ctx) {
       if (!name) return 'APK ka naam bhi likhein: .apk whatsapp';
       const api = (env.DOWNLOADER_API_URL || '').trim();
       if (!api) {
-        return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
+        return 'APK download ke liye downloader API chahiye — abhi set nahi hai.';
       }
       const playUrl = 'https://play.google.com/store/search?q=' + encodeURIComponent(name) + '&c=apps';
       const urls = await callDownloaderApi(api, playUrl);
@@ -2376,7 +2386,7 @@ async function handleCommand(ctx) {
       if (!found) return `"${name}" movie YouTube par nahi mili. Naam dobara likh kar try karein.`;
       const failReply =
         `🎬 *${found.title}*\n\n` +
-        `Download nahi ho saka — dobara try karein ya doosra naam likhein.`;
+        `Poori movie WhatsApp par nahi bhej sakte — file 16 MB se badi hoti hai. Koi chhota clip ya gaana try karein (.playv / .play).`;
       const api = (env.DOWNLOADER_API_URL || '').trim();
       if (api) {
         const urls = await callDownloaderApi(api, found.url);
@@ -2446,7 +2456,9 @@ async function handleCommand(ctx) {
         }
         return `Download nahi ho saka (YouTube ne block kiya ya file 16 MB se badi hai). Link asal hai: ${url}`;
       }
-      return `Downloader API se is link ka media nahi mila. Link dobara check karke try karein.`;
+      // Non-YouTube link + koi API nahi — imaandari se bataein (v4.5.0 audit:
+      // purana message kehta tha "API se nahi mila" jab ke API set hi nahi thi).
+      return `Is link ka media downloader API ke baghair nahi mil sakta — API abhi set nahi hai. YouTube links seedha chalte hain.`;
     }
 
     // ---------- AUDIO EFFECTS ----------
@@ -2881,8 +2893,11 @@ async function handleCommand(ctx) {
 
     case 'vv': {
       const ci = msg.message?.extendedTextMessage?.contextInfo;
-      const q = ci?.quotedMessage;
-      const vo = q?.viewOnceMessage || q?.viewOnceMessageV2;
+      let q = ci?.quotedMessage;
+      // v4.5.0: WhatsApp ka naya view-once format — V2Extension + ephemeral
+      // wrapper bhi kholein (purana format bhi chalta rahe).
+      if (q?.ephemeralMessage?.message) q = q.ephemeralMessage.message;
+      const vo = q?.viewOnceMessage || q?.viewOnceMessageV2 || q?.viewOnceMessageV2Extension;
       if (!vo) return 'View-once photo/video/voice par reply karke .vv likhein.';
       const inner = vo.message || {};
       const type = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
@@ -2978,8 +2993,43 @@ async function handleCommand(ctx) {
       return `🎵 *${artist} — ${title}*\n\n${String(data.lyrics).slice(0, 1500)}`;
     }
 
-    case 'rmbg':
-      return 'Ye feature abhi kaam nahi kar raha — thodi der baad try karein.';
+    case 'rmbg': {
+      // Background remove — remove.bg API (key chahiye, env REMOVE_BG_API_KEY).
+      // Key na ho to imaandari se bataein, kabhi fake "ho gaya" nahi.
+      const src = getMediaSource(msg);
+      if (!src) return 'Photo par reply karke .rmbg likhein.';
+      const key = (env.REMOVE_BG_API_KEY || '').trim();
+      if (!key) {
+        return 'Background remove ke liye API key chahiye — server par REMOVE_BG_API_KEY set karein (remove.bg se free key milti hai).';
+      }
+      let buf;
+      try { buf = await ctx.downloadMedia(src.wrapper); } catch (err) { console.error('[rmbg] download failed:', err.message); }
+      if (!buf || !buf.length) return 'Photo download nahi ho saki. Dobara try karein.';
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 60000);
+        let res;
+        try {
+          const fd = new FormData();
+          fd.append('image_file', new Blob([buf], { type: src.mimetype || 'image/jpeg' }), 'photo.jpg');
+          fd.append('size', 'auto');
+          res = await fetch('https://api.remove.bg/v1.0/removebg', {
+            method: 'POST', signal: ctrl.signal,
+            headers: { 'X-Api-Key': key },
+            body: fd,
+          });
+        } finally { clearTimeout(timer); }
+        if (res.status === 402) return 'Background remove ke credits khatam ho gaye (remove.bg free limit). Key dobara check karein.';
+        if (!res.ok) return 'Background remove nahi ho saka (API error). Dobara try karein.';
+        const out = Buffer.from(await res.arrayBuffer());
+        if (!out.length) return 'Background remove nahi ho saka. Dobara try karein.';
+        await sock.sendMessage(replyJid, withFwd({ image: out, caption: mediaCaption('🖼️ Background remove', '') }, fwd), { quoted: msg });
+        return null;
+      } catch (err) {
+        console.error('[rmbg] failed:', err.message);
+        return 'Background remove nahi ho saka. Dobara try karein.';
+      }
+    }
 
     // ---------- DAILY (free, koi key nahi) ----------
     case 'quran': {

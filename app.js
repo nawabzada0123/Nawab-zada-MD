@@ -47,11 +47,11 @@ const TOGGLE_FIELDS = {
 };
 
 // Toggle state — backend DEFAULT_SETTINGS jaisi defaults, taake Load se
-// pehle bhi buttons sahi dikhein (Auto Status Seen default NO hai;
-// autoReply/aiAutoReply default OFF hain — owner order 2026-12-04).
+// pehle bhi buttons sahi dikhein (Auto Status Seen default YES hai — owner
+// order 2026-12-08; autoReply/aiAutoReply default OFF hain — owner order 2026-12-04).
 const toggleState = {
   autoEmoji: true,
-  autoStatus: false,
+  autoStatus: true,
   autoReply: false,
   aiAutoReply: false,
   voice: true,
@@ -103,6 +103,11 @@ function setSaveEnabled(v) {
 let countdownTimer = null;
 let pairPollTimer = null;
 let pairedNumber = '';
+// v4.5.0: pairing code auto-refresh — expire hote hi naya code khud aaye.
+let autoRefreshActive = false;
+let refreshCount = 0;
+let isRefreshing = false;
+const MAX_AUTO_REFRESH = 10; // ~5 min coverage, phir manual Generate
 
 function setSettingsMsg(text, kind) {
   settingsMsg.textContent = text;
@@ -229,6 +234,8 @@ function watchForPair(number) {
       const res = await fetch(backendUrl().replace(/\/$/, '') + '/status', { signal: AbortSignal.timeout(8000) });
       const data = await res.json();
       if (data.paired) {
+        autoRefreshActive = false;
+        clearInterval(countdownTimer);
         clearInterval(pairPollTimer);
         checkServer();
         // Settings web par NAHI khulti (owner order 2026-12-04) — bot
@@ -257,12 +264,59 @@ function startCountdown() {
     left -= 1;
     if (left <= 0) {
       clearInterval(countdownTimer);
+      // v4.5.0: code 30s ka hi rehta hai (WhatsApp ki limit) — lekin page
+      // khud har 30s baad naya code le aata hai (max 10 dafa, ~5 min),
+      // user ko number dobara nahi likhna padta, button nahi dabana padta.
+      if (autoRefreshActive && refreshCount < MAX_AUTO_REFRESH) {
+        refreshCode();
+        return;
+      }
+      autoRefreshActive = false;
       countdownEl.textContent = 'Code expired — generate a new one.';
       codeText.textContent = '--------';
       return;
     }
     countdownEl.textContent = `Expires in ${left}s`;
   }, 1000);
+}
+
+// Naya code khud le aayein — user kuch nahi dabata, number bhi dobara
+// nahi likhta. Fail ho to loop nahi marta, 5s baad dobara koshish.
+async function refreshCode() {
+  if (isRefreshing) return;
+  const number = phoneInput.value.replace(/\D/g, '');
+  if (number.length < 7 || number.length > 15) { autoRefreshActive = false; return; }
+  isRefreshing = true;
+  setMsg('Naya code aa raha hai…', '');
+  try {
+    const res = await fetch(backendUrl().replace(/\/$/, '') + '/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ number }),
+      signal: AbortSignal.timeout(30000),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    if (data.alreadyPaired) { stopPairing('Ye number pehle se connected hai ✓'); return; }
+    refreshCount += 1;
+    codeText.textContent = data.code;
+    codeBox.classList.remove('hidden');
+    setMsg(`Naya code mil gaya — 30 second me expire hoga (code #${refreshCount + 1}).`, 'ok');
+    startCountdown();
+  } catch (e) {
+    setMsg('Naya code nahi mila: ' + e.message + ' — dobara try ho raha hai…', 'err');
+    setTimeout(() => { if (autoRefreshActive) refreshCode(); }, 5000);
+  } finally {
+    isRefreshing = false;
+  }
+}
+
+// Pairing khatam — countdown + refresh loop + poll sab band.
+function stopPairing(msg) {
+  autoRefreshActive = false;
+  clearInterval(countdownTimer);
+  clearInterval(pairPollTimer);
+  if (msg) setMsg(msg, 'ok');
 }
 
 async function checkServer() {
@@ -312,9 +366,16 @@ async function generate() {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    // v4.5.0: number waqai live connected hai to code ki zaroorat nahi.
+    if (data.alreadyPaired) {
+      setMsg(data.message || 'Ye number pehle se connected hai ✓', 'ok');
+      return;
+    }
     codeText.textContent = data.code;
     codeBox.classList.remove('hidden');
     setMsg('Code mil gaya! WhatsApp > Linked Devices me type karein.', 'ok');
+    autoRefreshActive = true;
+    refreshCount = 0;
     startCountdown();
     watchForPair(number); // pair hote hi status check — settings panel web par NAHI khulta (inbox link se set hoti hain)
   } catch (e) {
@@ -325,6 +386,31 @@ async function generate() {
 }
 
 genBtn.addEventListener('click', generate);
+// v4.5.0: Logout / session hatayein — stale "pehle se paired" ka hal.
+// Server ka /logout pehle se hai (confirm:true), page par button nahi tha.
+$('logoutBtn').addEventListener('click', async () => {
+  const number = phoneInput.value.replace(/\D/g, '');
+  if (number.length < 7 || number.length > 15) {
+    setMsg('Pehle number likhein, phir logout dabayein.', 'err');
+    return;
+  }
+  if (!confirm('Is number ka session delete ho jayega — dobara pair karna hoga. Continue?')) return;
+  try {
+    const res = await fetch(backendUrl().replace(/\/$/, '') + '/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ number, confirm: true }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Server error (${res.status})`);
+    stopPairing();
+    codeText.textContent = '--------';
+    setMsg('Session delete ho gaya — ab dobara pair kar sakte hain.', 'ok');
+  } catch (e) {
+    setMsg('Logout nahi ho saka: ' + e.message, 'err');
+  }
+});
 // Yes/No segmented buttons — ek click se toggle state badalta hai.
 settingsCard.addEventListener('click', (e) => {
   const btn = e.target.closest('.yn-btn');

@@ -93,7 +93,7 @@ const BASE_SESSION_DIR = path.join(__dirname, 'session');
 // Volume hai; ye folder uske baghair 401/re-pair case theek karta hai.)
 const SETTINGS_DIR = path.join(__dirname, 'settings');
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 200);
-const PAIR_COOLDOWN_MS = 30_000;
+const PAIR_ANTISPAM_MS = 5_000; // v4.5.0: sirf spam rokne ka floor — purana code expire ho ya pichli koshish fail hui ho to foran dobara code milta hai (30s block khatam).
 const VOICE_FILE = path.join(__dirname, 'voice-menu.ogg');
 const WEB_GUIDE_FILE = path.join(__dirname, 'web-guide.ogg'); // pairing guide voice — web page + inbox welcome me
 // Auto-emoji pool — har message par in me se ek RANDOM emoji react lagta hai
@@ -131,7 +131,7 @@ const DEFAULT_SETTINGS = {
   tagline: 'Apna WhatsApp Multi-Device Bot', // menu header ke neeche wali line
   voice: true,        // voice note ONLY with .menu/.list (owner order 2026-12-04) — auto-replies ko kabhi voice nahi milti
   autoReply: false,   // reply to plain non-command messages — default OFF (owner order 2026-12-04: jo chahe settings link se ON kare)
-  autoStatus: false,  // Auto Status Seen — status dekhein + LIKE (default NO)
+  autoStatus: true,   // Auto Status Seen — status dekhein + LIKE (default YES, owner order 2026-12-08)
   autoEmoji: true,    // SIRF dusron ke messages par RANDOM emoji react — owner ke apne messages par KABHI nahi (owner order 2026-12-04: sirf jo aadmi bot number par message kare, usi par emoji jaye)
   groupWelcome: true, // group welcome (Phase 1 behaviour)
   groupGoodbye: true, // group goodbye
@@ -360,8 +360,12 @@ function localGreetingReply(text, senderName, botName) {
 // (owner order 2026-12-04: auto-replies clean text only, har message
 // ke saath link nahi). Order:
 //  1) Greeting/haal — local, foran sahi jawab (koi API nahi).
-//  2) aiAutoReply ON ho to asal AI jawab (per-user key pehle, phir env key).
-//  3) Sirf autoReply ON ho (AI off/fail) to short polite reply (24h limit).
+//  2) autoReply YA aiAutoReply ON ho to asal AI jawab — WAHI .ai wala
+//     engine (askAI: per-user key pehle, phir free backend). Owner order
+//     2026-12-08: plain autoReply ON karne par bhi .ai jaisa jawab aaye,
+//     sirf tayyar greeting nahi.
+//  3) AI fail / key na ho to short polite reply (24h limit) — kabhi
+//     fake AI nahi, kabhi ye daawa nahi ke AI ne jawab diya.
 // Dono OFF hon to poori khamoshi — na AI jawab, na greeting.
 // Commands is se mutasir nahi hote (wo upar handle ho chuke hain).
 // Returns true agar kuch bheja gaya.
@@ -382,8 +386,9 @@ async function handlePlainMessage(session, msg, text, number) {
       return true;
     }
   }
-  // 2) AI auto-reply — clean text, NO channel link.
-  if (settings.aiAutoReply) {
+  // 2) AI auto-reply — WAHI .ai wala engine (askAI), clean text, NO channel link.
+  // autoReply ON ho ya aiAutoReply ON ho — dono par AI jawab (owner order 2026-12-08).
+  if (settings.aiAutoReply || settings.autoReply) {
     const prompt = AI_AUTOREPLY_PROMPT.replace('BOTNAME', botName) + text;
     const ai = await askAI({ env, settings }, prompt);
     if (ai.ok) {
@@ -470,7 +475,7 @@ async function sendPairWelcome(session, number) {
 
 // number -> { sock, state, startedAt, settings, recentTexts }
 const sessions = new Map();
-let lastPairAtByNumber = new Map();
+let pairTrackByNumber = new Map(); // v4.5.0: { lastIssueAt, lastCodeExpiresAt, lastError } — cooldown sirf tab jab pichla code abhi valid ho.
 let serverStartedAt = Date.now();
 
 // Disconnect diagnostics (v4.3.4) — aakhri disconnects ka record.
@@ -495,6 +500,7 @@ const env = {
   AI_API_URL: process.env.AI_API_URL || '',
   AI_MODEL: process.env.AI_MODEL || '',
   DOWNLOADER_API_URL: process.env.DOWNLOADER_API_URL || '',
+  REMOVE_BG_API_KEY: process.env.REMOVE_BG_API_KEY || '',
 };
 
 // ---------- channel-forward (task 3 + 6) ----------
@@ -585,6 +591,20 @@ function isPaired(number) {
   } catch {
     return false;
   }
+}
+
+// v4.5.0: stale registered creds — creds file kehti hai registered hai
+// (creds.me maujood) lekin koi live session nahi, ya session 30s se zyada
+// se 'connecting' me atka hai (WhatsApp ne logout kar diya, phone par 0
+// linked devices). Aisi surat me /pair jhoota "pehle se paired" kehne ke
+// bajaye stale session mita kar naya code deta hai — dobara try hamesha
+// kaam kare.
+function isStaleRegistered(number) {
+  if (!isPaired(number)) return false;
+  const live = sessions.get(number);
+  if (!live) return true;
+  if (live.state === 'open') return false;
+  return Date.now() - (live.startedAt || 0) > 30_000;
 }
 
 function rememberText(session, jid, key, text, sender) {
@@ -684,9 +704,15 @@ async function startSocket(number) {
 
   const { state, saveCreds } = await useMultiFileAuthState(sessionDir(number));
 
+  // v4.5.0: WA version fetch bina timeout ke latka rehta tha — pairing
+  // code der se banta tha. 2s race; timeout ho to default version se
+  // socket banta hai (Baileys bina version ke bhi chalta hai).
   let version;
   try {
-    version = (await fetchLatestBaileysVersion()).version;
+    version = (await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('version fetch timeout')), 2000)),
+    ])).version;
   } catch (err) {
     log('Could not fetch latest WA version, using default:', err.message);
   }
@@ -864,7 +890,10 @@ async function onMessage(number, msg) {
   }
 
   // --- Anti-viewonce: view-once media ko dobara bhej dein.
-  const vo = msg.message.viewOnceMessage || msg.message.viewOnceMessageV2;
+  // v4.5.0: naya view-once format (V2Extension + ephemeral wrapper).
+  let voMsg = msg.message;
+  if (voMsg?.ephemeralMessage?.message) voMsg = voMsg.ephemeralMessage.message;
+  const vo = voMsg?.viewOnceMessage || voMsg?.viewOnceMessageV2 || voMsg?.viewOnceMessageV2Extension;
   if (vo && settings.antiViewOnce) {
     const inner = vo.message || {};
     const voType = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
@@ -911,6 +940,13 @@ async function onMessage(number, msg) {
     return;
   }
 
+  // --- Auto-emoji: SIRF dusron ke messages par random emoji react
+  // (owner ke apne messages par nahi — autoEmojiReact me fromMe guard).
+  // v4.5.0 fix (Boss 2026-12-09): text gate se PEHLE — voice note, photo,
+  // video, sticker par bhi emoji aaye. Pehle `if (!text) return` ki wajah
+  // se voice notes par kabhi emoji nahi lagta tha.
+  await autoEmojiReact(session, msg);
+
   if (!text) return;
   const parsed = parseCommand(text, settings.prefix || '.');
   // Apne number se bheja gaya command (.menu, .ping...) CHALNA chahiye.
@@ -927,10 +963,8 @@ async function onMessage(number, msg) {
     return;
   }
 
-  // --- Auto-emoji: SIRF dusron ke messages par random emoji react
-  // (owner ke apne messages par nahi — autoEmojiReact me fromMe guard).
-  await autoEmojiReact(session, msg);
-
+  // (Auto-emoji upar ho chuka hai — text gate se pehle, taake voice
+  // notes / photos / videos par bhi emoji lage.)
   const isGroup = jid.endsWith('@g.us');
 
   // --- Group safety: anti-link / anti-badword (plain messages only,
@@ -1235,27 +1269,44 @@ app.post('/pair', async (req, res) => {
   if (!sessions.has(number) && sessions.size >= MAX_SESSIONS) {
     return res.status(403).json({ error: `Session limit full hai (${MAX_SESSIONS} users). Pehle kisi session ko /logout karein.` });
   }
+  // v4.5.0: cooldown sirf spam rokne ke liye hai (~5s floor). Purana code
+  // expire ho ya pichli koshish fail hui ho to foran dobara code milta hai —
+  // 30s ka block ab expired-code retry ko nahi rokta.
   const now = Date.now();
-  const last = lastPairAtByNumber.get(number) || 0;
-  if (now - last < PAIR_COOLDOWN_MS) {
-    return res.status(429).json({ error: '30 second wait karein, phir dobara try karein.' });
+  const track = pairTrackByNumber.get(number) || {};
+  const prevExpired = track.lastCodeExpiresAt && now > track.lastCodeExpiresAt;
+  const prevFailed = !!track.lastError;
+  if (!prevExpired && !prevFailed && track.lastIssueAt && now - track.lastIssueAt < PAIR_ANTISPAM_MS) {
+    return res.status(429).json({ error: '5 second wait karein, phir dobara try karein.' });
   }
-  lastPairAtByNumber.set(number, now);
 
   try {
+    // v4.5.0: "pehle se paired" ka jhoota jawab khatam. Number waqai live
+    // connected hai to wahi batayein (error nahi, friendly jawab); stale
+    // creds hon to session mita kar naya code dein — dobara try hamesha
+    // kaam kare (Boss ka acceptance test: re-pair must work).
+    const live = sessions.get(number);
+    if (live && live.state === 'open') {
+      return res.json({ alreadyPaired: true, message: 'Ye number pehle se connected hai — bot chal raha hai. Dobara pair karne ke liye pehle logout karein.' });
+    }
+    if (isStaleRegistered(number)) {
+      log('stale creds, clearing session for re-pair:', maskNumber(number));
+      sessions.delete(number);
+      try { fs.rmSync(sessionDir(number), { recursive: true, force: true }); } catch { /* ignore */ }
+    }
     const s = await startSocket(number);
     const session = sessions.get(number);
-    // Wait briefly for the socket to be ready to request a code.
-    for (let i = 0; i < 20 && session.state === 'connecting'; i++) {
+    // Socket ready ka wait — v4.5.0: 10s se 5s (WS connect aam tor par
+    // 1-2s me ho jata hai; version fetch par bhi 2s timeout lag gaya hai).
+    for (let i = 0; i < 10 && session.state === 'connecting'; i++) {
       await new Promise((r) => setTimeout(r, 500));
     }
-    if (s.authState?.creds?.registered) {
-      return res.status(409).json({ error: 'Ye number pehle se paired hai. Pehle /logout karein.' });
-    }
     const code = await s.requestPairingCode(number);
+    pairTrackByNumber.set(number, { lastIssueAt: Date.now(), lastCodeExpiresAt: Date.now() + 30_000, lastError: null });
     log('pair code issued for', maskNumber(number));
-    return res.json({ code, expiresInSec: 30, note: 'WhatsApp > Linked Devices > Link with phone number instead me ye code daalein.' });
+    return res.json({ code, expiresInSec: 30, issuedAt: new Date().toISOString(), note: 'WhatsApp > Linked Devices > Link with phone number instead me ye code daalein.' });
   } catch (err) {
+    pairTrackByNumber.set(number, { lastIssueAt: Date.now(), lastCodeExpiresAt: 0, lastError: err.message });
     log('pair failed:', err.message);
     return res.status(500).json({ error: 'Pair code nahi ban saka: ' + err.message });
   }
@@ -1283,6 +1334,15 @@ app.listen(PORT, () => {
   log('WARNING: unofficial Baileys bot — test number only, ban risk hai.');
   // Reconnect previously paired sessions so a redeploy keeps users online.
   restoreSessions().catch((e) => log('restoreSessions failed:', e.message));
+  // v4.5.0: yt-dlp binary ka boot-time self-check — postinstall (build
+  // time) par download fail ho to bhi server start par asli binary aa
+  // jaye. Child process me chalta hai, server ko kabhi nahi rokta.
+  try {
+    const { spawn } = require('child_process');
+    const installer = spawn(process.execPath, [path.join(__dirname, 'scripts', 'install-ytdlp.js')], { cwd: __dirname, stdio: 'ignore', detached: true });
+    installer.unref();
+    installer.on('error', () => {});
+  } catch { /* ignore — fallback chain se .play chalta rahega */ }
 });
 
 // Tests ke liye export (server phir bhi chalu hota hai — test process

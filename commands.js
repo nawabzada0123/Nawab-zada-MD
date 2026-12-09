@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.5.0';
+const VERSION = '4.5.1';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -2894,21 +2894,33 @@ async function handleCommand(ctx) {
     case 'vv': {
       const ci = msg.message?.extendedTextMessage?.contextInfo;
       let q = ci?.quotedMessage;
-      // v4.5.0: WhatsApp ka naya view-once format — V2Extension + ephemeral
-      // wrapper bhi kholein (purana format bhi chalta rahe).
-      if (q?.ephemeralMessage?.message) q = q.ephemeralMessage.message;
-      const vo = q?.viewOnceMessage || q?.viewOnceMessageV2 || q?.viewOnceMessageV2Extension;
-      if (!vo) return 'View-once photo/video/voice par reply karke .vv likhein.';
-      const inner = vo.message || {};
+      // v4.5.1: wrapper kayi level nested ho sakte hain (ephemeral +
+      // view-once) — loop se sab kholein. WhatsApp quoted message mein
+      // view-once ko seedha image/video (viewOnce:true) bhi bhejta hai,
+      // ya wrapper strip kar deta hai — wo case bhi pakrein (screenshot
+      // 2026-12-09: quote seedha "Photo" aaya tha, wrapper nahi tha).
+      let sawViewOnce = false;
+      let guard = 0;
+      while (q && guard++ < 5) {
+        if (q.ephemeralMessage?.message) { q = q.ephemeralMessage.message; continue; }
+        const vo = q.viewOnceMessage || q.viewOnceMessageV2 || q.viewOnceMessageV2Extension;
+        if (vo) { sawViewOnce = true; if (vo.message) { q = vo.message; continue; } }
+        break;
+      }
+      const inner = q || {};
       const type = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
-      if (!type) return 'Ye view-once media samajh nahi aaya.';
+      if (!type) {
+        return sawViewOnce
+          ? 'Ye view-once media samajh nahi aaya.'
+          : 'View-once photo/video/voice par reply karke .vv likhein.';
+      }
       try {
         const wrapper = {
           key: { remoteJid: replyJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
           message: inner,
         };
         const buf = await ctx.downloadMedia(wrapper);
-        if (!buf || !buf.length) return 'View-once media download nahi ho saka (shayad expire ho gaya). Dobara try karein.';
+        if (!buf || !buf.length) return 'View-once media download nahi ho saka — agar photo pehle khul chuki ho to dobara nahi khulti. Agli dafa .vv kholne se PEHLE use karein, ya .antiviewonce on kar lein.';
         if (type === 'audio') {
           await sock.sendMessage(replyJid, withFwd({ audio: buf, mimetype: 'audio/ogg; codecs=opus' }, fwd), { quoted: msg });
         } else {

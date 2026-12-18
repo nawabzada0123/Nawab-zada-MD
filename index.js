@@ -80,7 +80,7 @@ const {
   downloadMediaMessage,
 } = require('@whiskeysockets/baileys');
 
-const { parseCommand, handleCommand, BOT_NAME, VERSION, PAIRING_URL, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption, getYtDlpStatus } = require('./commands');
+const { parseCommand, handleCommand, BOT_NAME, VERSION, PAIRING_URL, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption, getYtDlpStatus, unwrapViewOnce, getDiag } = require('./commands');
 
 const PORT = Number(process.env.PORT || 3000);
 const BASE_SESSION_DIR = path.join(__dirname, 'session');
@@ -314,10 +314,27 @@ async function handleStatus(session, msg) {
   const sock = session.sock;
   const settings = session.settings;
   if (!settings.autoStatus) return true;
+  // v4.6.0 dedupe: ek hi status dobara na dekhein (append queue aur
+  // notify dono se aa sakta hai).
+  const sid = msg.key.id || '';
+  if (sid) {
+    const seen = session.seenStatusIds || (session.seenStatusIds = new Set());
+    if (seen.has(sid)) return true;
+    seen.add(sid);
+    if (seen.size > 500) seen.delete(seen.values().next().value);
+  }
   try {
     await sock.readMessages([msg.key]); // mark viewed (Auto Status Seen)
     // Status LIKE — ❤️ heart react (WhatsApp status Like button jaisa).
-    await sock.sendMessage(msg.key.remoteJid, { react: { text: '❤️', key: msg.key } });
+    // v4.6.0: statusJidList zaroori hai — is ke baghair like status
+    // lagane wale tak pohanchta hi nahi tha.
+    await sock.sendMessage(
+      msg.key.remoteJid,
+      { react: { text: '❤️', key: msg.key } },
+      { statusJidList: [msg.key.participant].filter(Boolean) }
+    );
+    session.statusesSeen = (session.statusesSeen || 0) + 1;
+    session.lastStatusAt = new Date().toISOString();
   } catch (err) {
     log('auto-status failed:', err.message);
   }
@@ -698,6 +715,13 @@ async function startSocket(number) {
     warned: new Map(),  // group safety warnings (key -> timestamp)
     scheduledTimers: new Map(), // .schedule timers (job key -> timeout)
     botSentIds: new Set(), // bot ke bheje hue messages ke IDs — in par kabhi react nahi (loop se bachao)
+    // v4.6.0 watchdog + status diagnostics:
+    lastActivityAt: Date.now(), // aakhri incoming/outgoing activity
+    watchdogRestarts: 0,        // zombie session kitni dafa refresh hua
+    lastWatchdogRestartAt: 0,   // restart-loop guard
+    statusesSeen: 0,            // auto-status: kitne status dekhe
+    lastStatusAt: null,         // aakhri status kab dekha
+    seenStatusIds: new Set(),   // ek status dobara na dekhein (dedupe)
   };
   session.state = 'connecting';
   sessions.set(number, session);
@@ -732,6 +756,7 @@ async function startSocket(number) {
   const rawSendMessage = sock.sendMessage.bind(sock);
   sock.sendMessage = async (...args) => {
     const sent = await rawSendMessage(...args);
+    session.lastActivityAt = Date.now(); // watchdog: outgoing activity
     try {
       const id = sent && sent.key && sent.key.id;
       if (id) {
@@ -746,12 +771,18 @@ async function startSocket(number) {
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', (update) => {
+    // v4.6.0: purane (watchdog-restart hue) socket ke late events ignore
+    // karein — warna purana 'close' naye open session ko 'stopped'
+    // kar deta tha.
+    if (session.sock && session.sock !== sock) return;
     const { connection, lastDisconnect } = update;
     if (connection) {
       const wasOpen = session.state === 'open';
       session.state = connection === 'open' ? 'open' : connection;
       log('connection', maskNumber(number) + ':', connection);
       if (connection === 'open') {
+        session.lastActivityAt = Date.now();
+        session.watchdogRestarting = false;
         armScheduled(number);
         // Pairing-complete welcome — sirf pehli dafa open hone par
         // (sendPairWelcome khud marker file se dobara bhejna rokta hai).
@@ -759,6 +790,13 @@ async function startSocket(number) {
       }
     }
     if (connection === 'close') {
+      // v4.6.0: watchdog ka apna restart — ye logout/disconnect nahi,
+      // session files aur state ko haath na lagayein, naya socket
+      // watchdog khud start kar raha hai.
+      if (session.watchdogRestarting) {
+        session.watchdogRestarting = false;
+        return;
+      }
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
       const errText = lastDisconnect?.error
@@ -785,7 +823,20 @@ async function startSocket(number) {
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify') return;
+    session.lastActivityAt = Date.now(); // watchdog: incoming activity
+    if (type !== 'notify') {
+      // v4.6.0: offline queue ke status 'append' me aate hain — pehle
+      // ye gir jate thay, is liye auto-status seen kaam nahi karta tha
+      // (Boss report 2026-12-18). Append me SIRF status handle karein,
+      // baaki purane messages ignore (dobara jawab na jaye).
+      if (type === 'append') {
+        for (const msg of messages) {
+          if (msg.key?.remoteJid !== 'status@broadcast') continue;
+          try { await handleStatus(session, msg); } catch (err) { log('append status failed:', err.message); }
+        }
+      }
+      return;
+    }
     for (const msg of messages) {
       try {
         await onMessage(number, msg);
@@ -851,6 +902,68 @@ async function restoreSessions() {
   }
 }
 
+// ---------- v4.6.0 watchdog: zombie session ka hal ----------
+// Boss report 2026-12-18: bot 2-3 ghante chalta hai, phir "connected"
+// dikhta hai (phone par linked, /status open) lekin jawab band —
+// connection andar se mar jata hai. Baileys keepalive ping ka jawab
+// milta rehta hai is liye dead connection kabhi pakra nahi jata tha.
+// Watchdog: session open ho lekin 20 minute se koi activity na ho to
+// pehle probe (presence query, 10s timeout) — jawab aaye to session
+// zinda hai, sirf khamosh hai, kuch na karein. Jawab na aaye to socket
+// restart (wahi creds, dobara pair NAHI) — user ko kuch nahi karna
+// padta. Ek session 15 minute me ek se zyada dafa restart nahi hota.
+const WATCHDOG_SILENCE_MS = 20 * 60 * 1000;
+const WATCHDOG_MIN_RESTART_GAP_MS = 15 * 60 * 1000;
+const WATCHDOG_PROBE_TIMEOUT_MS = 10000;
+
+async function probeSession(session) {
+  const sock = session.sock;
+  if (!sock || typeof sock.sendPresenceUpdate !== 'function') return false;
+  try {
+    await Promise.race([
+      sock.sendPresenceUpdate('available'),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('probe timeout')), WATCHDOG_PROBE_TIMEOUT_MS)),
+    ]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function watchdogTick(now = Date.now()) {
+  for (const [number, session] of sessions.entries()) {
+    if (session.state !== 'open' || !session.sock) continue;
+    const silentFor = now - (session.lastActivityAt || 0);
+    if (silentFor < WATCHDOG_SILENCE_MS) continue;
+    if (now - (session.lastWatchdogRestartAt || 0) < WATCHDOG_MIN_RESTART_GAP_MS) continue;
+    const alive = await probeSession(session);
+    if (alive) {
+      // Zinda hai, sirf khamosh tha — activity taaza kar dein.
+      session.lastActivityAt = Date.now();
+      continue;
+    }
+    // Zombie session — socket refresh karein, re-pair nahi.
+    log('watchdog: zombie session', maskNumber(number), '— socket refresh ho raha hai');
+    session.watchdogRestarts = (session.watchdogRestarts || 0) + 1;
+    session.lastWatchdogRestartAt = now;
+    const old = session.sock;
+    session.sock = null;
+    session.state = 'connecting';
+    session.watchdogRestarting = true; // close handler isay logout na samjhe
+    try { old.end(); } catch { /* ignore */ }
+    setTimeout(() => {
+      session.watchdogRestarting = false;
+      if (sessions.has(number) && !session.sock) {
+        startSocket(number).catch((e) => log('watchdog restart failed:', e.message));
+      }
+    }, 1000);
+  }
+}
+
+setInterval(() => {
+  watchdogTick().catch((err) => log('watchdog failed:', err.message));
+}, 60000);
+
 // Auto-emoji: SIRF dusron ke messages par pool se ek random emoji react.
 // - Owner ke apne messages (fromMe) par KABHI react nahi (owner order
 //   2026-12-04: sirf jo aadmi bot number par message kare, usi par emoji
@@ -890,30 +1003,27 @@ async function onMessage(number, msg) {
   }
 
   // --- Anti-viewonce: view-once media ko dobara bhej dein.
-  // v4.5.0: naya view-once format (V2Extension + ephemeral wrapper).
-  let voMsg = msg.message;
-  if (voMsg?.ephemeralMessage?.message) voMsg = voMsg.ephemeralMessage.message;
-  const vo = voMsg?.viewOnceMessage || voMsg?.viewOnceMessageV2 || voMsg?.viewOnceMessageV2Extension;
-  if (vo && settings.antiViewOnce) {
-    const inner = vo.message || {};
-    const voType = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
-    if (voType) {
-      try {
-        const buf = await downloadMediaMessage(
-          { key: msg.key, message: inner },
-          'buffer',
-          {},
-          { logger, reuploadRequest: sock.updateMediaMessage }
-        );
-        if (buf) {
-          const payload = voType === 'audio'
-            ? { audio: buf, mimetype: 'audio/ogg; codecs=opus' }
-            : { [voType]: buf, caption: '👁️ View-once media — anti-viewonce' };
-          await sock.sendMessage(jid, payload);
-        }
-      } catch (err) {
-        log('anti-viewonce failed:', err.message);
+  // v4.6.0: shared unwrapViewOnce helper (.vv bhi yahi use karta hai)
+  // — direct viewOnce flag aur bare media case bhi pakarta hai.
+  const voUnwrap = unwrapViewOnce(msg.message);
+  if (voUnwrap.sawViewOnce && voUnwrap.type && settings.antiViewOnce) {
+    const inner = voUnwrap.inner;
+    const voType = voUnwrap.type;
+    try {
+      const buf = await downloadMediaMessage(
+        { key: msg.key, message: inner },
+        'buffer',
+        {},
+        { logger, reuploadRequest: sock.updateMediaMessage }
+      );
+      if (buf) {
+        const payload = voType === 'audio'
+          ? { audio: buf, mimetype: 'audio/ogg; codecs=opus' }
+          : { [voType]: buf, caption: '👁️ View-once media — anti-viewonce' };
+        await sock.sendMessage(jid, payload);
       }
+    } catch (err) {
+      log('anti-viewonce failed:', err.message);
     }
     return;
   }
@@ -1155,6 +1265,11 @@ app.get('/status', async (req, res) => {
     number: maskNumber(number), // masked: only last 2 digits
     state: s.state,
     paired: isPaired(number),
+    // v4.6.0 diagnostics: zombie/status masla server se dikhe.
+    lastActivityAt: s.lastActivityAt ? new Date(s.lastActivityAt).toISOString() : null,
+    watchdogRestarts: s.watchdogRestarts || 0,
+    statusesSeen: s.statusesSeen || 0,
+    lastStatusAt: s.lastStatusAt || null,
   }));
   const pairedCount = list.filter((s) => s.paired).length;
   const anyOpen = list.some((s) => s.state === 'open');
@@ -1174,6 +1289,8 @@ app.get('/status', async (req, res) => {
     uptimeSec: Math.floor((Date.now() - serverStartedAt) / 1000),
     maxSessions: MAX_SESSIONS,
     ytdlp,
+    // v4.6.0: aakhri .vv / .play koshish ka nateeja.
+    diag: getDiag(),
     // v4.3.4: aakhri disconnects (nayi se purani, max 5) — session delete
     // hone par bhi rehte hain, taake pata chale WhatsApp ne kyun nikala.
     lastDisconnects,
@@ -1347,4 +1464,4 @@ app.listen(PORT, () => {
 
 // Tests ke liye export (server phir bhi chalu hota hai — test process
 // end par process.exit karta hai).
-module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, localGreetingReply, sendPairWelcome, sendVoiceGuide, VOICE_GUIDE_FILES, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, _sessions: sessions };
+module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, localGreetingReply, sendPairWelcome, sendVoiceGuide, VOICE_GUIDE_FILES, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, watchdogTick, _sessions: sessions };

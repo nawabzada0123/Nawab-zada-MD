@@ -329,6 +329,11 @@ async function checkServer() {
   try {
     const res = await fetch(url.replace(/\/$/, '') + '/status', { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
+    // v4.6.0: live stats card — asal numbers, koi fake count nahi.
+    const statUsers = $('statUsers');
+    if (statUsers && typeof data.pairedCount === 'number') statUsers.textContent = data.pairedCount;
+    const statVersion = $('statVersion');
+    if (statVersion && data.version) statVersion.textContent = 'v' + data.version;
     if (data.paired) {
       serverStatus.textContent = 'Paired ✓';
       serverStatus.className = 'pill ok';

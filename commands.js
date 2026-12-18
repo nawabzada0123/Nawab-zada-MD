@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.5.1';
+const VERSION = '4.6.0';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -130,6 +130,9 @@ const COMMANDS = [
   { cmd: 'lyrics', cat: 'UTILITY', desc: '<artist> - <title> — gaane ke bol' },
   { cmd: 'iplookup', cat: 'UTILITY', desc: '<IP> — IP ki location + ISP' },
   { cmd: 'ipinfo', cat: 'UTILITY', desc: '<IP> — IP ki maloomat' },
+  { cmd: 'tts', cat: 'UTILITY', desc: '<text> — text ko voice note banayein' },
+  { cmd: 'qr', cat: 'UTILITY', desc: '<text/link> — QR code banayein' },
+  { cmd: 'chreact', cat: 'UTILITY', desc: '<channel post link> <emoji> — post par react' },
   // DAILY — free, koi key nahi chahiye.
   { cmd: 'quran', cat: 'DAILY', desc: '<surah no. ya random> — Quran ayah + tarjuma' },
   { cmd: 'hadith', cat: 'DAILY', desc: 'random sahih hadith (source ke saath)' },
@@ -409,13 +412,60 @@ function resolveAI(ctx) {
 // (default, openai) ek ke baad ek try hote hain, phir POST
 // fallback. 'mistral' hata diya gaya (v4.5.0: wo model Classic API
 // par hai hi nahi — 404 deta hai). Sab fail ho to { ok:false } — kabhi fake jawab nahi.
+// v4.6.0: Pollinations token — Railway ke shared IP par free quota
+// khatam ho jati hai (.imagine/.flux aur AI commands fail). Owner free
+// key (enter.pollinations.ai) Railway env POLLINATIONS_TOKEN me lagaye
+// to quota account ki hoti hai, shared IP ki nahi. Key kabhi code me
+// hardcode nahi, kabhi log nahi hoti.
+function polliToken() {
+  return (process.env.POLLINATIONS_TOKEN || '').trim();
+}
+function polliTokenParam() {
+  const t = polliToken();
+  return t ? '&token=' + encodeURIComponent(t) : '';
+}
+
+// v4.6.0 diagnostics — aakhri .vv / .play koshish ka nateeja, /status
+// me dikhta hai taake fail ki wajah server se pata chale (Boss ko
+// screenshot bhejne ki zaroorat na pare).
+const diag = { lastVvAttempt: null, lastPlayAttempt: null };
+function getDiag() {
+  return { lastVvAttempt: diag.lastVvAttempt, lastPlayAttempt: diag.lastPlayAttempt };
+}
+
+// View-once unwrap — ek hi helper .vv aur anti-viewonce dono ke liye
+// (v4.6.0; pehle dono ki alag logic thi). Wrapper kayi level nested ho
+// sakte hain (ephemeral + viewOnceMessage/V2/V2Extension). WhatsApp
+// quoted message me view-once ko seedha image/video (viewOnce:true)
+// bhi bhejta hai, ya wrapper strip kar deta hai — wo case bhi pakrein.
+// Return: { inner, type, sawViewOnce } — type null ho to media nahi mila.
+function unwrapViewOnce(message) {
+  let q = message;
+  let sawViewOnce = false;
+  let guard = 0;
+  while (q && guard++ < 5) {
+    if (q.ephemeralMessage?.message) { q = q.ephemeralMessage.message; continue; }
+    const vo = q.viewOnceMessage || q.viewOnceMessageV2 || q.viewOnceMessageV2Extension;
+    if (vo) { sawViewOnce = true; if (vo.message) { q = vo.message; continue; } }
+    break;
+  }
+  const inner = q || {};
+  const media = inner.imageMessage || inner.videoMessage || inner.audioMessage;
+  if (media && media.viewOnce) sawViewOnce = true;
+  const type = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
+  return { inner, type, sawViewOnce };
+}
+
 const POLLI_TEXT_URL = 'https://text.pollinations.ai/';
 const POLLI_TEXT_MODELS = ['', 'openai'];
 async function askAIFree(prompt) {
   const flat = String(prompt).replace(/\s*\n\s*/g, ' ').replace(/\s+/g, ' ').trim();
   for (const model of POLLI_TEXT_MODELS) {
     try {
-      const url = POLLI_TEXT_URL + encodeURIComponent(flat) + (model ? '?model=' + model : '');
+      const params = [];
+      if (model) params.push('model=' + model);
+      if (polliToken()) params.push('token=' + encodeURIComponent(polliToken()));
+      const url = POLLI_TEXT_URL + encodeURIComponent(flat) + (params.length ? '?' + params.join('&') : '');
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 60000);
       let res;
@@ -441,7 +491,11 @@ async function askAIFree(prompt) {
       res = await fetch(POLLI_TEXT_URL, {
         method: 'POST',
         signal: ctrl.signal,
-        headers: { 'Content-Type': 'application/json', 'User-Agent': 'NAWAB-ZADA-MD/4.0' },
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'NAWAB-ZADA-MD/4.0',
+          ...(polliToken() ? { Authorization: 'Bearer ' + polliToken() } : {}),
+        },
         body: JSON.stringify({ messages: [{ role: 'user', content: prompt }], model: 'openai' }),
       });
     } finally {
@@ -1354,7 +1408,7 @@ async function ytDlpDuration(ytUrl) {
       const finish = (r) => { if (!done) { done = true; resolve(r); } };
       let p;
       try {
-        p = spawn(bin, ['--no-warnings', '--no-playlist',
+        p = spawn(bin, ['--no-warnings', '--no-playlist', ...ytCookieArgs(),
           '--extractor-args', `youtube:player_client=${client}`,
           '--dump-single-json', '--no-download', ytUrl],
           { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1378,6 +1432,26 @@ async function ytDlpDuration(ytUrl) {
   return null;
 }
 
+// v4.6.0: YT_COOKIES env (Netscape cookies.txt ka content) — YouTube
+// ke "sign in to confirm you're not a bot" / cookies-auth error ka
+// asal hal. Owner Railway env me lagaye to har yt-dlp attempt ke saath
+// --cookies jata hai. Cookies kabhi log nahi hotin, file 0600 mode par.
+let ytCookiesFile = null;
+let ytCookiesChecked = false;
+function ytCookieArgs() {
+  if (!ytCookiesChecked) {
+    ytCookiesChecked = true;
+    const raw = (process.env.YT_COOKIES || '').trim();
+    if (raw) {
+      try {
+        ytCookiesFile = path.join(os.tmpdir(), 'nzmd-yt-cookies.txt');
+        fs.writeFileSync(ytCookiesFile, raw + '\n', { mode: 0o600 });
+      } catch { ytCookiesFile = null; }
+    }
+  }
+  return ytCookiesFile ? ['--cookies', ytCookiesFile] : [];
+}
+
 async function downloadViaYtDlp(ytUrl, wantVideo) {
   const bin = findYtDlp();
   if (!bin) return null;
@@ -1391,7 +1465,7 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
     // hota hai — bina cap ke download karte rehna band; size zyada ho to
     // foran fail, phir audio ke liye chhoti stream try hoti hai.
     const a1 = await runYtDlp([
-      '--no-warnings', '--no-playlist',
+      '--no-warnings', '--no-playlist', ...ytCookieArgs(),
       '--extractor-args', 'youtube:player_client=android',
       '--max-filesize', '16M',
       '-f', '18', '-o', outFile, ytUrl,
@@ -1431,7 +1505,7 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
     const outFileTv = path.join(dir, 'media-tv.mp4');
     if (!wantVideo) {
       const aTv = await runYtDlp([
-        '--no-warnings', '--no-playlist',
+        '--no-warnings', '--no-playlist', ...ytCookieArgs(),
         '--extractor-args', 'youtube:player_client=tv_embedded',
         '--max-filesize', '15M',
         '-f', 'bestaudio[ext=m4a]/bestaudio', '-o', outFileTv, ytUrl,
@@ -1444,13 +1518,13 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
       }
     } else {
       const aTvArgs = FFMPEG
-        ? ['--no-warnings', '--no-playlist',
+        ? ['--no-warnings', '--no-playlist', ...ytCookieArgs(),
           '--extractor-args', 'youtube:player_client=tv_embedded',
           '--max-filesize', '15M',
           '-f', 'bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]',
           '--ffmpeg-location', FFMPEG, '--merge-output-format', 'mp4',
           '-o', outFileTv, ytUrl]
-        : ['--no-warnings', '--no-playlist',
+        : ['--no-warnings', '--no-playlist', ...ytCookieArgs(),
           '--extractor-args', 'youtube:player_client=tv_embedded',
           '--max-filesize', '15M',
           '-f', 'best[height<=360][ext=mp4]/18', '-o', outFileTv, ytUrl];
@@ -1472,7 +1546,7 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
       for (const fmt of ['bestaudio[ext=m4a]/bestaudio', 'worstaudio[ext=m4a]/worstaudio']) {
         try { fs.unlinkSync(outFile2); } catch { /* ignore */ }
         const a2 = await runYtDlp([
-          '--no-warnings', '--no-playlist',
+          '--no-warnings', '--no-playlist', ...ytCookieArgs(),
           '--max-filesize', '15M',
           '-f', fmt, '-o', outFile2, ytUrl,
         ], 120000);
@@ -1483,17 +1557,45 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
           }
         }
       }
+      // Attempt 3 (v4.6.0) — mweb client, aakhri yt-dlp koshish.
+      try { fs.unlinkSync(outFile2); } catch { /* ignore */ }
+      const a3 = await runYtDlp([
+        '--no-warnings', '--no-playlist', ...ytCookieArgs(),
+        '--extractor-args', 'youtube:player_client=mweb',
+        '--max-filesize', '15M',
+        '-f', 'bestaudio[ext=m4a]/bestaudio', '-o', outFile2, ytUrl,
+      ], 90000);
+      if (a3 && fs.existsSync(outFile2)) {
+        const buf = fs.readFileSync(outFile2);
+        if (buf && buf.length && buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+          return { kind: 'audio', buffer: buf, mimetype: 'audio/mp4', ext: '.m4a' };
+        }
+      }
       return null;
     }
     const a2args = FFMPEG
-      ? ['--no-warnings', '--no-playlist',
+      ? ['--no-warnings', '--no-playlist', ...ytCookieArgs(),
         '--max-filesize', '15M',
         '-f', 'bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/best[height<=360][ext=mp4]/18',
         '--ffmpeg-location', FFMPEG, '--merge-output-format', 'mp4',
         '-o', outFile2, ytUrl]
-      : ['--no-warnings', '--no-playlist', '--max-filesize', '15M', '-f', '18', '-o', outFile2, ytUrl];
+      : ['--no-warnings', '--no-playlist', ...ytCookieArgs(), '--max-filesize', '15M', '-f', '18', '-o', outFile2, ytUrl];
     const a2 = await runYtDlp(a2args, 120000);
     if (a2 && fs.existsSync(outFile2)) {
+      const buf = fs.readFileSync(outFile2);
+      if (buf && buf.length && buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
+        return { kind: 'video', buffer: buf, mimetype: 'video/mp4', ext: '.mp4' };
+      }
+    }
+    // Attempt 3 (v4.6.0) — mweb client, aakhri yt-dlp koshish.
+    try { fs.unlinkSync(outFile2); } catch { /* ignore */ }
+    const a3 = await runYtDlp([
+      '--no-warnings', '--no-playlist', ...ytCookieArgs(),
+      '--extractor-args', 'youtube:player_client=mweb',
+      '--max-filesize', '15M',
+      '-f', 'best[height<=360][ext=mp4]/18', '-o', outFile2, ytUrl,
+    ], 90000);
+    if (a3 && fs.existsSync(outFile2)) {
       const buf = fs.readFileSync(outFile2);
       if (buf && buf.length && buf.length <= MAX_MEDIA_BYTES - 1024 * 1024) {
         return { kind: 'video', buffer: buf, mimetype: 'video/mp4', ext: '.mp4' };
@@ -1569,6 +1671,7 @@ async function playMedia(ctx, wantVideo) {
   }
   const found = await searchYouTube(rawArgs);
   if (!found) {
+    diag.lastPlayAttempt = { at: new Date().toISOString(), query: rawArgs.slice(0, 80), result: 'search-fail', wantVideo };
     return `YouTube par "${rawArgs}" nahi mila (search nahi ho saka). Naam dobara likh kar try karein.`;
   }
   // Channel-forward context (task 3) — ek dafa resolve, har send me use.
@@ -1620,6 +1723,11 @@ async function playMedia(ctx, wantVideo) {
   // 2) Built-in YouTube downloader — koi API nahi chahiye.
   const media = await downloadYouTube(found.url, wantVideo);
   if (!media) {
+    diag.lastPlayAttempt = {
+      at: new Date().toISOString(), query: rawArgs.slice(0, 80), title: found.title.slice(0, 80),
+      result: 'download-fail', wantVideo,
+      stage: lastDownloadDiag?.stage || null, error: lastDownloadDiag?.error || null,
+    };
     // Duration guard ne roka ho to wajah saaf bataein — dobara try
     // karne se lambi video chhoti nahi hogi (v4.5.0 audit).
     if (lastDownloadDiag?.stage === 'duration-guard') {
@@ -1650,9 +1758,17 @@ async function playMedia(ctx, wantVideo) {
         { quoted: msg }
       );
     }
+    diag.lastPlayAttempt = {
+      at: new Date().toISOString(), query: rawArgs.slice(0, 80), title: found.title.slice(0, 80),
+      result: 'ok', wantVideo, stage: lastDownloadDiag?.stage || null, bytes: media.buffer.length,
+    };
     return `🎵 *${found.title}* — bhej diya!`;
   } catch (err) {
     console.error('[play] send failed:', err.message);
+    diag.lastPlayAttempt = {
+      at: new Date().toISOString(), query: rawArgs.slice(0, 80), title: found.title.slice(0, 80),
+      result: 'send-fail', wantVideo, error: String(err.message || err).slice(0, 200),
+    };
     return failReply;
   }
 }
@@ -1940,8 +2056,8 @@ async function fetchJson(url, timeoutMs = 20000) {
 // model, phir default model try hota hai (alag quota).
 async function generateImage(prompt) {
   const urls = [
-    'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) + '?width=1024&height=1024&nologo=true&model=flux',
-    'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) + '?width=1024&height=1024&nologo=true',
+    'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) + '?width=1024&height=1024&nologo=true&model=flux' + polliTokenParam(),
+    'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) + '?width=1024&height=1024&nologo=true' + polliTokenParam(),
   ];
   for (const url of urls) {
     const ctrl = new AbortController();
@@ -2203,17 +2319,48 @@ async function handleCommand(ctx) {
     }
 
     case 'ping': {
+      // v4.6.0 ADEEL-MD style (Boss screenshot 2026-12-18): EK hi fancy
+      // channel-forwarded message — "NAWAB ZADA MD 123ms 💨" + View
+      // channel. Speed asal send roundtrip hai (ADEEL ki 0.1ms fake
+      // hai, hamari asal). Pehle message bhejte hain, phir edit karke
+      // speed likh dete hain — do message nahi jate.
       const start = Date.now();
-      const pong = 'Pong! 🏓';
-      await sock.sendMessage(replyJid, { text: pong }, { quoted: msg });
-      return `Speed: ${Date.now() - start}ms\n${botDisplayName(ctx)} online hai.`;
+      const name = botDisplayName(ctx).toUpperCase();
+      const sent = await sock.sendMessage(
+        replyJid,
+        withFwd({ text: `⚡ *${name}* — ping...` }, fwd),
+        { quoted: msg }
+      );
+      const ms = Date.now() - start;
+      const finalText = `⚡ *${name}* ${ms}ms 💨\n✅ Bot online hai — .menu likhein`;
+      try {
+        if (sent?.key) await sock.sendMessage(replyJid, { text: finalText, edit: sent.key });
+        else throw new Error('sent key nahi mili');
+      } catch {
+        // Edit fail ho to doosra message nahi — pehla wala hi rehne dein
+        // aur speed reply me bata dein.
+        return finalText;
+      }
+      return null;
     }
 
     case 'ping2': {
       const start = Date.now();
-      await sock.sendMessage(replyJid, { text: '🏓 Pong! (ping2)' }, { quoted: msg });
+      const name = botDisplayName(ctx).toUpperCase();
+      const sent = await sock.sendMessage(
+        replyJid,
+        withFwd({ text: `⚡ *${name}* — ping...` }, fwd),
+        { quoted: msg }
+      );
       const ms = Date.now() - start;
-      return `🏓 Ping2: ${ms}ms\nUptime: ${formatUptime(Date.now() - (ctx.startedAt || Date.now()))}\n${BOT_NAME} online hai.`;
+      const finalText = `⚡ *${name}* ${ms}ms 💨\n⏱️ Uptime: ${formatUptime(Date.now() - (ctx.startedAt || Date.now()))}\n✅ Bot online hai — .menu likhein`;
+      try {
+        if (sent?.key) await sock.sendMessage(replyJid, { text: finalText, edit: sent.key });
+        else throw new Error('sent key nahi mili');
+      } catch {
+        return finalText;
+      }
+      return null;
     }
 
     case 'uptime':
@@ -2893,23 +3040,11 @@ async function handleCommand(ctx) {
 
     case 'vv': {
       const ci = msg.message?.extendedTextMessage?.contextInfo;
-      let q = ci?.quotedMessage;
-      // v4.5.1: wrapper kayi level nested ho sakte hain (ephemeral +
-      // view-once) — loop se sab kholein. WhatsApp quoted message mein
-      // view-once ko seedha image/video (viewOnce:true) bhi bhejta hai,
-      // ya wrapper strip kar deta hai — wo case bhi pakrein (screenshot
-      // 2026-12-09: quote seedha "Photo" aaya tha, wrapper nahi tha).
-      let sawViewOnce = false;
-      let guard = 0;
-      while (q && guard++ < 5) {
-        if (q.ephemeralMessage?.message) { q = q.ephemeralMessage.message; continue; }
-        const vo = q.viewOnceMessage || q.viewOnceMessageV2 || q.viewOnceMessageV2Extension;
-        if (vo) { sawViewOnce = true; if (vo.message) { q = vo.message; continue; } }
-        break;
-      }
-      const inner = q || {};
-      const type = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
+      // v4.6.0: shared unwrapViewOnce helper (anti-viewonce bhi yahi
+      // use karta hai) + diagnostics — fail ki wajah /status me dikhe.
+      const { inner, type, sawViewOnce } = unwrapViewOnce(ci?.quotedMessage);
       if (!type) {
+        diag.lastVvAttempt = { at: new Date().toISOString(), result: 'no-media', sawViewOnce };
         return sawViewOnce
           ? 'Ye view-once media samajh nahi aaya.'
           : 'View-once photo/video/voice par reply karke .vv likhein.';
@@ -2920,16 +3055,21 @@ async function handleCommand(ctx) {
           message: inner,
         };
         const buf = await ctx.downloadMedia(wrapper);
-        if (!buf || !buf.length) return 'View-once media download nahi ho saka — agar photo pehle khul chuki ho to dobara nahi khulti. Agli dafa .vv kholne se PEHLE use karein, ya .antiviewonce on kar lein.';
+        if (!buf || !buf.length) {
+          diag.lastVvAttempt = { at: new Date().toISOString(), result: 'download-fail', type, sawViewOnce };
+          return 'View-once media download nahi ho saka — agar photo pehle khul chuki ho to dobara nahi khulti. Agli dafa .vv kholne se PEHLE use karein, ya .antiviewonce on kar lein.';
+        }
         if (type === 'audio') {
           await sock.sendMessage(replyJid, withFwd({ audio: buf, mimetype: 'audio/ogg; codecs=opus' }, fwd), { quoted: msg });
         } else {
           await sock.sendMessage(replyJid, withFwd({ [type]: buf, caption: mediaCaption('👁️ View-once media', '') }, fwd), { quoted: msg });
         }
+        diag.lastVvAttempt = { at: new Date().toISOString(), result: 'ok', type, sawViewOnce, bytes: buf.length };
         return '👁️ View-once media — khol diya!';
       } catch (err) {
         console.error('[vv] failed:', err.message);
-        return 'View-once media kholte waqt error aaya. Dobara try karein.';
+        diag.lastVvAttempt = { at: new Date().toISOString(), result: 'error', type, sawViewOnce, error: String(err.message || err).slice(0, 200) };
+        return 'View-once media kholte waqt error aaya — agar photo pehle khul chuki ho to dobara nahi khulti. Agli dafa .vv kholne se PEHLE use karein, ya .antiviewonce on kar lein.';
       }
     }
 
@@ -2947,6 +3087,88 @@ async function handleCommand(ctx) {
       } catch (err) {
         console.error('[toimg] send failed:', err.message);
         return 'Photo bhejte waqt error aaya.';
+      }
+    }
+
+    case 'tts': {
+      // Text → voice note (free Google Translate TTS, koi key nahi).
+      // Urdu script khud pehchanta hai; .tts ur <text> / .tts en <text>
+      // se language zabardasti bhi de sakte hain.
+      if (!rawArgs) return 'Text bhi likhein: .tts Assalam-o-Alaikum, kaise hain aap?';
+      let lang = null;
+      let ttsText = rawArgs.trim();
+      const langMatch = ttsText.match(/^(ur|en|hi|ar)\s+(.+)$/is);
+      if (langMatch) { lang = langMatch[1].toLowerCase(); ttsText = langMatch[2].trim(); }
+      if (!lang) lang = /[\u0600-\u06FF]/.test(ttsText) ? 'ur' : 'en';
+      if (ttsText.length > 600) return 'Text bohat lamba hai — 600 harf se kam likhein.';
+      // Google TTS ek dafa me ~200 harf leta hai — tukron me baant kar
+      // har tukra alag download, phir jod dein (mp3 frames jud jate hain).
+      const chunks = [];
+      let rest = ttsText;
+      while (rest.length > 180) {
+        let cut = rest.lastIndexOf(' ', 180);
+        if (cut < 60) cut = 180;
+        chunks.push(rest.slice(0, cut).trim());
+        rest = rest.slice(cut).trim();
+      }
+      if (rest) chunks.push(rest);
+      const parts = [];
+      for (const chunk of chunks) {
+        const url = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=' + lang + '&q=' + encodeURIComponent(chunk);
+        const buf = await fetchMediaBuffer(url, 4 * 1024 * 1024);
+        if (!buf || !buf.length) return 'Awaaz nahi ban saki — voice service abhi reachable nahi hai. Thodi der baad try karein.';
+        parts.push(buf);
+      }
+      const mp3 = Buffer.concat(parts);
+      // Voice note ke liye ogg/opus me badlein; ffmpeg na ho to mp3 hi
+      // audio file ki tarah bhej dein (imaandari se, fake PTT nahi).
+      const ogg = FFMPEG ? await convertAudio(mp3, '.mp3', '.ogg') : null;
+      try {
+        if (ogg && ogg.length) {
+          await sock.sendMessage(replyJid, withFwd({ audio: ogg, mimetype: 'audio/ogg; codecs=opus', ptt: true }, fwd), { quoted: msg });
+        } else {
+          await sock.sendMessage(replyJid, withFwd({ audio: mp3, mimetype: 'audio/mpeg', fileName: 'tts.mp3' }, fwd), { quoted: msg });
+        }
+        return null;
+      } catch (err) {
+        console.error('[tts] send failed:', err.message);
+        return 'Voice note bhejte waqt error aaya.';
+      }
+    }
+
+    case 'qr': {
+      if (!rawArgs) return 'Text ya link bhi likhein: .qr https://example.com';
+      if (rawArgs.length > 500) return 'Text bohat lamba hai — 500 harf se kam likhein.';
+      const url = 'https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=16&data=' + encodeURIComponent(rawArgs.trim());
+      const buf = await fetchMediaBuffer(url, 2 * 1024 * 1024);
+      if (!buf || !buf.length) return 'QR code nahi ban saka — service abhi reachable nahi hai. Thodi der baad try karein.';
+      try {
+        await sock.sendMessage(replyJid, withFwd({ image: buf, caption: mediaCaption('🔳 QR Code', '') }, fwd), { quoted: msg });
+        return null;
+      } catch (err) {
+        console.error('[qr] send failed:', err.message);
+        return 'QR code bhejte waqt error aaya.';
+      }
+    }
+
+    case 'chreact': {
+      // Channel post par react: .chreact <post link> <emoji>
+      // Imaandari wali hadd: ek number ki ek post par EK hi reaction
+      // rehti hai — zyada emoji likhein to aakhri wali lag jati hai,
+      // count stack nahi hota (WhatsApp ka rule hai).
+      const m = (rawArgs || '').match(/whatsapp\.com\/channel\/([A-Za-z0-9]+)\/(\d+)/);
+      if (!m) return 'Channel post ka link aur emoji likhein: .chreact https://whatsapp.com/channel/xxxx/123 😍';
+      const emojiText = (rawArgs || '').replace(m[0], '').trim();
+      const emojis = emojiText.match(/\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*/gu) || [];
+      const reaction = emojis.length ? emojis[emojis.length - 1] : '❤️';
+      try {
+        const meta = await sock.newsletterMetadata('invite', m[1]);
+        if (!meta || !meta.id) return 'Channel nahi mila — link check karke dobara try karein.';
+        await sock.newsletterReactMessage(meta.id, m[2], reaction);
+        return `✅ Channel post par ${reaction} react lag gaya!`;
+      } catch (err) {
+        console.error('[chreact] failed:', err.message);
+        return 'React nahi lag saka — post ka link check karein, ya channel follow karke dobara try karein.';
       }
     }
 
@@ -3583,4 +3805,8 @@ module.exports = {
   _warns: warns,
   // Image gen (tests ke liye).
   _generateImage: generateImage,
+  // v4.6.0: view-once unwrap (index.js anti-viewonce bhi use karta hai)
+  // + .vv/.play diagnostics (/status ke liye).
+  unwrapViewOnce,
+  getDiag,
 };

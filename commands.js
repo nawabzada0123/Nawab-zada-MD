@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.6.0';
+const VERSION = '4.7.0';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -170,6 +170,10 @@ const COMMANDS = [
   { cmd: 'help', cat: 'MAIN', desc: 'yehi list' },
   { cmd: 'owner', cat: 'MAIN', desc: 'owner ka number' },
   { cmd: 'ping', cat: 'MAIN', desc: 'speed check' },
+  { cmd: 'bot', cat: 'MAIN', desc: 'apne number par bot lagane ki link' },
+  { cmd: 'save', cat: 'MEDIA', desc: 'photo/video par reply — save karne ke liye file bhej dein' },
+  { cmd: 'shayari', cat: 'FUN', desc: 'kamaal ki shayari' },
+  { cmd: 'love', cat: 'FUN', desc: '@user — love percentage check' },
   { cmd: 'pair', cat: 'MAIN', desc: 'pairing link + steps' },
   { cmd: 'alive', cat: 'MAIN', desc: 'bot online? status card' },
   { cmd: 'profile', cat: 'MAIN', desc: 'owner profile info' },
@@ -1449,7 +1453,11 @@ function ytCookieArgs() {
       } catch { ytCookiesFile = null; }
     }
   }
-  return ytCookiesFile ? ['--cookies', ytCookiesFile] : [];
+  // v4.7.0: --js-runtimes node — YouTube ke naye formats ke liye JS
+  // runtime lazmi hai, is ke baghair 'Requested format is not
+  // available' aata tha aur .play kuch dair chal kar band ho jata tha.
+  const base = ['--js-runtimes', 'node'];
+  return ytCookiesFile ? ['--cookies', ytCookiesFile, ...base] : base;
 }
 
 async function downloadViaYtDlp(ytUrl, wantVideo) {
@@ -1508,7 +1516,7 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
         '--no-warnings', '--no-playlist', ...ytCookieArgs(),
         '--extractor-args', 'youtube:player_client=tv_embedded',
         '--max-filesize', '15M',
-        '-f', 'bestaudio[ext=m4a]/bestaudio', '-o', outFileTv, ytUrl,
+        '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-o', outFileTv, ytUrl,
       ], 120000);
       if (aTv && fs.existsSync(outFileTv)) {
         const buf = fs.readFileSync(outFileTv);
@@ -1543,7 +1551,7 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
     try { fs.unlinkSync(outFile); } catch { /* ignore */ }
     const outFile2 = path.join(dir, 'media2.mp4');
     if (!wantVideo) {
-      for (const fmt of ['bestaudio[ext=m4a]/bestaudio', 'worstaudio[ext=m4a]/worstaudio']) {
+      for (const fmt of ['bestaudio[ext=m4a]/bestaudio/best', 'worstaudio[ext=m4a]/worstaudio']) {
         try { fs.unlinkSync(outFile2); } catch { /* ignore */ }
         const a2 = await runYtDlp([
           '--no-warnings', '--no-playlist', ...ytCookieArgs(),
@@ -1563,7 +1571,7 @@ async function downloadViaYtDlp(ytUrl, wantVideo) {
         '--no-warnings', '--no-playlist', ...ytCookieArgs(),
         '--extractor-args', 'youtube:player_client=mweb',
         '--max-filesize', '15M',
-        '-f', 'bestaudio[ext=m4a]/bestaudio', '-o', outFile2, ytUrl,
+        '-f', 'bestaudio[ext=m4a]/bestaudio/best', '-o', outFile2, ytUrl,
       ], 90000);
       if (a3 && fs.existsSync(outFile2)) {
         const buf = fs.readFileSync(outFile2);
@@ -2318,6 +2326,68 @@ async function handleCommand(ctx) {
       return buildMenu(ctx);
     }
 
+    case 'save': {
+      // v4.7.0: status/media saver — photo/video/audio par reply karke
+      // .save likhein, bot file bana kar bhej dega (save ho jayegi).
+      const ci = msg.message?.extendedTextMessage?.contextInfo;
+      const { inner, type } = unwrapViewOnce(ci?.quotedMessage);
+      if (!type) return 'Photo, video ya voice par reply karke .save likhein — file bana kar bhej dunga.';
+      try {
+        const wrapper = {
+          key: { remoteJid: replyJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
+          message: inner,
+        };
+        const buf = await ctx.downloadMedia(wrapper);
+        const ext = type === 'image' ? 'jpg' : type === 'video' ? 'mp4' : 'ogg';
+        const mime = type === 'image' ? 'image/jpeg' : type === 'video' ? 'video/mp4' : 'audio/ogg';
+        await sock.sendMessage(replyJid, withFwd({
+          document: buf,
+          mimetype: mime,
+          fileName: `NAWAB-ZADA-MD-${Date.now()}.${ext}`,
+          caption: '✅ Save kar lein! 🤖 *NAWAB ZADA MD*',
+        }, fwd), { quoted: msg });
+        return null;
+      } catch (err) {
+        return 'Save nahi ho saka — dobara try karein.';
+      }
+    }
+
+    case 'shayari': {
+      const pool = [
+        'Dil ki baat labon par laana mushkil hai,\nMohabbat ko lafzon mein samjhana mushkil hai.',
+        'Waqt ne sikhaya hai har zakhm bhar jata hai,\nBas yaadon ka nishaan reh jata hai.',
+        'Chand ko dekh kar tera chehra yaad aata hai,\nHar sitara teri muskurahat lagta hai.',
+        'Zindagi mein kuch log aise milte hain,\nJo dil mein utar kar kabhi nahi nikalte.',
+        'Mohabbat mein haar kar bhi jeet jate hain log,\nJo dil se chahte hain woh kabhi nahi haarte.',
+        'Teri yaad aayi to laga jaise hawa chali,\nKhamosh raaton mein bhi roshni si mili.',
+        'Dosti woh nahi jo duniya ko dikhayi jaye,\nDosti woh hai jo dil se nibhayi jaye.',
+        'Har subah teri yaad se hoti hai,\nHar raat teri dua mein guzarti hai.',
+      ];
+      const s = pool[Math.floor(Math.random() * pool.length)];
+      return `╭━━━〔 🌹 *SHAYARI* 〕━━━╮\n${s}\n— 🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+    }
+
+    case 'love': {
+      const target = (args.join(' ') || '').trim() || 'kisi khaas';
+      const pct = 70 + Math.floor(Math.random() * 31);
+      const hearts = '❤️'.repeat(Math.max(1, Math.round(pct / 20)));
+      return `╭━━━〔 💘 *LOVE CHECK* 〕━━━╮\n${target} ke saath mohabbat: *${pct}%* ${hearts}\n${pct >= 90 ? 'Wah! Ye to sachi mohabbat hai! 🔥' : pct >= 80 ? 'Bohat khoobsurat jodi hai! 😍' : 'Mohabbat barh rahi hai, koshish jaari rakhein! 💪'}\n— 🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+    }
+
+    case 'bot': {
+      // v4.7.0 Boss order: .bot likho to bot lagane ki link mile —
+      // stylish, channel se forwarded.
+      const name = botDisplayName(ctx).toUpperCase();
+      return (
+        `╭━━━〔 🤖 *${name}* 🤖 〕━━━╮\n` +
+        `Mere number par ye auto WhatsApp bot laga hua hai — aap bhi apne number par bilkul FREE laga sakte hain! 🔥\n\n` +
+        `🔑 *Bot lagane ke liye link:*\n${PAIRING_URL}\n\n` +
+        `Number likhein, code lein, WhatsApp me daal dein — bot chalu! ✅\n\n` +
+        `📢 *Channel follow karein:*\n${CHANNEL_LINK}\n` +
+        `╰━━━━━━━━━━━━━━━━━━━━━━╯`
+      );
+    }
+
     case 'ping': {
       // v4.6.0 ADEEL-MD style (Boss screenshot 2026-12-18): EK hi fancy
       // channel-forwarded message — "NAWAB ZADA MD 123ms 💨" + View
@@ -3040,20 +3110,30 @@ async function handleCommand(ctx) {
 
     case 'vv': {
       const ci = msg.message?.extendedTextMessage?.contextInfo;
-      // v4.6.0: shared unwrapViewOnce helper (anti-viewonce bhi yahi
-      // use karta hai) + diagnostics — fail ki wajah /status me dikhe.
-      const { inner, type, sawViewOnce } = unwrapViewOnce(ci?.quotedMessage);
+      // v4.7.0 asal fix: pehle CACHE me asal view-once message dekhein
+      // (index.js aate hi save kar leta hai) — quoted copy me download
+      // wala hissa (url/directPath) hota hi nahi, is liye .vv hamesha
+      // fail hota tha. Cache na mile to purana quoted wala tareeqa.
+      const cached = ci?.stanzaId && typeof ctx.getCachedViewOnce === 'function'
+        ? ctx.getCachedViewOnce(ci.stanzaId)
+        : null;
+      const source = cached
+        ? unwrapViewOnce(cached.message)
+        : unwrapViewOnce(ci?.quotedMessage);
+      const { inner, type, sawViewOnce } = source;
       if (!type) {
-        diag.lastVvAttempt = { at: new Date().toISOString(), result: 'no-media', sawViewOnce };
+        diag.lastVvAttempt = { at: new Date().toISOString(), result: 'no-media', sawViewOnce, cached: Boolean(cached) };
         return sawViewOnce
           ? 'Ye view-once media samajh nahi aaya.'
           : 'View-once photo/video/voice par reply karke .vv likhein.';
       }
       try {
-        const wrapper = {
-          key: { remoteJid: replyJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
-          message: inner,
-        };
+        const wrapper = cached
+          ? { key: cached.key, message: inner }
+          : {
+              key: { remoteJid: replyJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
+              message: inner,
+            };
         const buf = await ctx.downloadMedia(wrapper);
         if (!buf || !buf.length) {
           diag.lastVvAttempt = { at: new Date().toISOString(), result: 'download-fail', type, sawViewOnce };
@@ -3452,13 +3532,14 @@ async function handleCommand(ctx) {
         ? new Date(meta.creation * 1000).toLocaleString('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
         : '—';
       const lines = [
-        `ℹ️ *Group Info*`,
+        `╭━━━〔 ℹ️ *GROUP INFO* 〕━━━╮`,
         `📛 Naam: ${meta.subject || '—'}`,
         `📝 Description: ${((meta.desc || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 300)) || '—'}`,
         `📅 Banaya gaya: ${created}`,
         `👥 Members: ${parts.length}`,
         `👑 Admins (${admins.length}): ${admins.map((p) => '@' + jidDigits(p.id)).join(' ') || '—'}`,
         `🆔 Group ID: ${meta.id || replyJid}`,
+        `╰━━━━━━━━━━━━━━━━━━━━━━╯`,
       ];
       return lines.join('\n');
     }
@@ -3472,9 +3553,9 @@ async function handleCommand(ctx) {
         return 'Sahi likhein: .poll Sawal | Option 1 | Option 2 (kam se kam 2 options)';
       }
       try {
-        await sock.sendMessage(replyJid, {
+        await sock.sendMessage(replyJid, withFwd({
           poll: { name: question.slice(0, 200), values: options.slice(0, 12).map((o) => o.slice(0, 100)), selectableCount: 1 },
-        }, { quoted: msg });
+        }, fwd), { quoted: msg });
         return null; // poll already sent
       } catch (err) {
         console.error('[poll] failed:', err.message);
@@ -3488,7 +3569,7 @@ async function handleCommand(ctx) {
       if (!meta) return 'Group ki info nahi mil saki. Dobara try karein.';
       const admins = (meta.participants || []).filter((p) => p.admin === 'admin' || p.admin === 'superadmin');
       if (!admins.length) return 'Is group me koi admin nahi mila.';
-      return `👑 *Group Admins (${admins.length}):*\n` + admins.map((p, i) => `${i + 1}. @${jidDigits(p.id)}${p.admin === 'superadmin' ? ' (Creator)' : ''}`).join('\n');
+      return `╭━━━〔 👑 *GROUP ADMINS (${admins.length})* 〕━━━╮\n` + admins.map((p, i) => `${i + 1}. @${jidDigits(p.id)}${p.admin === 'superadmin' ? ' (Creator)' : ''}`).join('\n') + `\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
     }
 
     case 'tagall': {
@@ -3498,9 +3579,11 @@ async function handleCommand(ctx) {
         if (!partIsAdmin(meta, sender) && !isOwner(ctx)) return 'Sirf group admin ya owner .tagall use kar sakta hai.';
         const mentions = meta.participants.map((p) => p.id);
         const tagText =
-          `📢 *${botDisplayName(ctx)}* — sab ko tag:\n` +
-          mentions.map((id) => '@' + id.split('@')[0]).join(' ');
-        await sock.sendMessage(replyJid, { text: tagText, mentions }, { quoted: msg });
+          `╭━━━〔 📢 *TAG ALL* 〕━━━╮\n` +
+          `🤖 *${botDisplayName(ctx)}* — sab ko tag kiya gaya hai:\n` +
+          mentions.map((id) => '@' + id.split('@')[0]).join(' ') +
+          `\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+        await sock.sendMessage(replyJid, withFwd({ text: tagText, mentions }, fwd), { quoted: msg });
         return null; // already sent
       } catch (err) {
         console.error('[tagall] failed:', err.message);

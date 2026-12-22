@@ -94,7 +94,7 @@ const BASE_SESSION_DIR = path.join(__dirname, 'session');
 const SETTINGS_DIR = path.join(__dirname, 'settings');
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 200);
 const PAIR_ANTISPAM_MS = 5_000; // v4.5.0: sirf spam rokne ka floor — purana code expire ho ya pichli koshish fail hui ho to foran dobara code milta hai (30s block khatam).
-const VOICE_FILE = path.join(__dirname, 'voice-menu.ogg');
+const VOICE_FILE = path.join(__dirname, 'voice-list.ogg'); // v4.7.0: SIRF ek voice — .list par
 const WEB_GUIDE_FILE = path.join(__dirname, 'web-guide.ogg'); // pairing guide voice — web page + inbox welcome me
 // Auto-emoji pool — har message par in me se ek RANDOM emoji react lagta hai
 // (owner order 2026-12-03: ek emoji nahi, beshumar mukhtalif emoji).
@@ -140,7 +140,7 @@ const DEFAULT_SETTINGS = {
   goodbyeText: '',    // custom goodbye text, {user} = @name (empty = default)
   autoRead: false,    // mark incoming messages read
   antiViewOnce: false, // resend view-once media
-  antiLink: false,     // group me link wale messages delete karein
+  antiLink: true,      // v4.7.0 Boss order: har number par auto ON — group me link par stylish warning (channel-forwarded)
   antiBadword: false,  // group me gandi zubaan wale messages delete karein
   antiCall: false,     // incoming calls reject karein + notify
   aiApiKey: '',        // AI Connect — user ki apni AI key (plain settings JSON me save hoti hai)
@@ -217,13 +217,17 @@ function legacySettingsPath(number) {
 }
 
 function loadSettings(number) {
+  // v4.7.0 Boss order: anti-link har number par auto ON — purani saved
+  // settings me false ho to bhi ON kar dein (user baad me .antilink off
+  // ya settings page se band kar sakta hai).
+  const forceAntiLink = (s) => { s.antiLink = true; return s; };
   try {
     const saved = JSON.parse(fs.readFileSync(settingsPath(number), 'utf8'));
-    return applySettingsPatch({ ...DEFAULT_SETTINGS }, saved);
+    return forceAntiLink(applySettingsPatch({ ...DEFAULT_SETTINGS }, saved));
   } catch { /* nayi jagah nahi — purani jagah check karein */ }
   try {
     const saved = JSON.parse(fs.readFileSync(legacySettingsPath(number), 'utf8'));
-    const merged = applySettingsPatch({ ...DEFAULT_SETTINGS }, saved);
+    const merged = forceAntiLink(applySettingsPatch({ ...DEFAULT_SETTINGS }, saved));
     try { saveSettings(number, merged); } catch { /* migrate fail ho to bhi chalein */ }
     return merged;
   } catch {
@@ -308,6 +312,22 @@ async function handleCall(session, call) {
 // Owner order 2026-12-05 ~18:06 PKT (clarified): status par INBOX MEIN
 // KOI MESSAGE NAHI — sirf seen + LIKE. Is liye yahan koi text reply
 // nahi bheja jata (purana statusReply feature hata diya gaya).
+// v4.7.0 .vv fix: view-once message aate hi ASAL message save kar lein.
+// .vv reply wali copy (quotedMessage) se download nahi ho sakta —
+// WhatsApp us copy me url/directPath deta hi nahi (live error
+// 2026-12-18: "No valid media URL or directPath present in message").
+// Asal message se download hota hai, bilkul anti-viewonce ki tarah.
+function cacheViewOnce(session, msg) {
+  try {
+    if (!msg?.message || !msg.key?.id) return;
+    const { type, sawViewOnce } = unwrapViewOnce(msg.message);
+    if (!sawViewOnce || !type) return;
+    const cache = session.viewOnceCache || (session.viewOnceCache = new Map());
+    cache.set(msg.key.id, { key: msg.key, message: msg.message, at: Date.now() });
+    if (cache.size > 50) cache.delete(cache.keys().next().value);
+  } catch { /* cache fail ho to bhi bot chale */ }
+}
+
 async function handleStatus(session, msg) {
   if (msg.key.remoteJid !== 'status@broadcast') return false;
   if (msg.key.fromMe) return true;
@@ -328,14 +348,25 @@ async function handleStatus(session, msg) {
     // Status LIKE — ❤️ heart react (WhatsApp status Like button jaisa).
     // v4.6.0: statusJidList zaroori hai — is ke baghair like status
     // lagane wale tak pohanchta hi nahi tha.
-    await sock.sendMessage(
+    // v4.7.0: participant LID ho to participantPn bhi shamil karein,
+    // aur ek dafa retry — like har haal me pohanchna chahiye.
+    const jidList = [msg.key.participant, msg.key.participantPn].filter(Boolean);
+    // v4.7.0 Boss screenshot 2026-12-22: dusre bots status par kabhi
+    // 💯 kabhi ❤️ emoji lagate hain aur wo status par show hota hai —
+    // hamara bhi aisa hi hoga, har status par pool se ek emoji.
+    const STATUS_EMOJIS = ['❤️', '💯', '🔥', '😍', '👍', '🥰'];
+    const emoji = STATUS_EMOJIS[Math.floor(Math.random() * STATUS_EMOJIS.length)];
+    const like = () => sock.sendMessage(
       msg.key.remoteJid,
-      { react: { text: '❤️', key: msg.key } },
-      { statusJidList: [msg.key.participant].filter(Boolean) }
+      { react: { text: emoji, key: msg.key } },
+      { statusJidList: jidList }
     );
+    try { await like(); } catch { await like(); }
     session.statusesSeen = (session.statusesSeen || 0) + 1;
     session.lastStatusAt = new Date().toISOString();
+    session.lastStatusError = null;
   } catch (err) {
+    session.lastStatusError = String(err.message || err).slice(0, 200);
     log('auto-status failed:', err.message);
   }
   return true;
@@ -399,7 +430,8 @@ async function handlePlainMessage(session, msg, text, number) {
   if (settings.autoReply || settings.aiAutoReply) {
     const local = localGreetingReply(text, senderName, botName);
     if (local) {
-      await sock.sendMessage(jid, { text: local }, { quoted: msg });
+      const fwd1 = forwardContextInfo(await getChannelForward(number));
+      await sock.sendMessage(jid, fwd1 ? { text: local, contextInfo: fwd1 } : { text: local }, { quoted: msg });
       return true;
     }
   }
@@ -409,7 +441,8 @@ async function handlePlainMessage(session, msg, text, number) {
     const prompt = AI_AUTOREPLY_PROMPT.replace('BOTNAME', botName) + text;
     const ai = await askAI({ env, settings }, prompt);
     if (ai.ok) {
-      await sock.sendMessage(jid, { text: ai.text }, { quoted: msg });
+      const fwd2 = forwardContextInfo(await getChannelForward(number));
+      await sock.sendMessage(jid, fwd2 ? { text: ai.text, contextInfo: fwd2 } : { text: ai.text }, { quoted: msg });
       return true;
     }
     // AI fail — neeche polite fallback (autoReply on ho to), kabhi fake AI nahi.
@@ -419,7 +452,8 @@ async function handlePlainMessage(session, msg, text, number) {
     const greeting =
       `Assalam-o-Alaikum${senderName ? ', ' + senderName : ''}! 👋 Main *${botName}* hoon.\n` +
       `.menu likhein — menu, sticker aur baaki features dekhne ke liye.`;
-    await sock.sendMessage(jid, { text: greeting }, { quoted: msg });
+    const fwd3 = forwardContextInfo(await getChannelForward(number));
+    await sock.sendMessage(jid, fwd3 ? { text: greeting, contextInfo: fwd3 } : { text: greeting }, { quoted: msg });
     return true;
   }
   return false;
@@ -588,7 +622,10 @@ function armScheduled(number) {
         s.settings = updated;
       }
       try {
-        await sock.sendMessage(job.jid, { text: `⏰ *Scheduled message:*\n${job.text}` });
+        const fwdS = forwardContextInfo(await getChannelForward(number));
+        const payloadS = { text: `⏰ *Scheduled message:*\n${job.text}` };
+        if (fwdS) payloadS.contextInfo = fwdS;
+        await sock.sendMessage(job.jid, payloadS);
       } catch (err) {
         log('scheduled send failed:', err.message);
       }
@@ -662,41 +699,9 @@ async function sendVoiceNote(sock, jid, fwdCtx, file = VOICE_FILE) {
   }
 }
 
-// Voice guidance (owner order 2026-12-05 ~18:06 PKT, LAZMI):
-// khaas / high-level commands (.ai aur doosre MAIN commands) par,
-// command use karte hi pehle ek voice note jaye jo bataye command
-// kaise use karein — phir uska output/answer aaye. .menu/.list ki
-// apni voice hai, un par double voice nahi (wo is map me nahi hain).
-// Files: voice-guide-<command>.ogg (pre-recorded, v2/ me).
-const VOICE_GUIDE_FILES = {
-  ai: 'voice-guide-ai.ogg',
-  gpt: 'voice-guide-gpt.ogg',
-  gemini: 'voice-guide-gemini.ogg',
-  chatgpt: 'voice-guide-chatgpt.ogg',
-  deepseek: 'voice-guide-deepseek.ogg',
-  study: 'voice-guide-study.ogg',
-  imagine: 'voice-guide-imagine.ogg',
-  flux: 'voice-guide-flux.ogg',
-  play: 'voice-guide-play.ogg',
-  playv: 'voice-guide-playv.ogg',
-  video: 'voice-guide-video.ogg',
-  song: 'voice-guide-song.ogg',
-  download: 'voice-guide-download.ogg',
-  fb: 'voice-guide-fb.ogg',
-  tiktok: 'voice-guide-tiktok.ogg',
-};
-
-async function sendVoiceGuide(sock, jid, number, command) {
-  const file = VOICE_GUIDE_FILES[command];
-  if (!file) return false;
-  try {
-    const fwdCtx = forwardContextInfo(await getChannelForward(number));
-    return await sendVoiceNote(sock, jid, fwdCtx, path.join(__dirname, file));
-  } catch (err) {
-    log('voice guide failed:', err.message);
-    return false;
-  }
-}
+// v4.7.0 Boss order: saari extra guide voices REMOVE — ab SIRF ek
+// voice hai (voice-list.ogg), jo .list par jati hai. Purani
+// voice-guide-*.ogg files repo me reh sakti hain, code unhe nahi chalata.
 
 async function startSocket(number) {
   const existing = sessions.get(number);
@@ -721,7 +726,9 @@ async function startSocket(number) {
     lastWatchdogRestartAt: 0,   // restart-loop guard
     statusesSeen: 0,            // auto-status: kitne status dekhe
     lastStatusAt: null,         // aakhri status kab dekha
+    lastStatusError: null,      // v4.7.0: status fail ki wajah (/status)
     seenStatusIds: new Set(),   // ek status dobara na dekhein (dedupe)
+    viewOnceCache: new Map(),   // v4.7.0 .vv: asal view-once messages (id -> {key, message, at})
   };
   session.state = 'connecting';
   sessions.set(number, session);
@@ -831,6 +838,7 @@ async function startSocket(number) {
       // baaki purane messages ignore (dobara jawab na jaye).
       if (type === 'append') {
         for (const msg of messages) {
+          cacheViewOnce(session, msg); // offline queue ke view-once bhi
           if (msg.key?.remoteJid !== 'status@broadcast') continue;
           try { await handleStatus(session, msg); } catch (err) { log('append status failed:', err.message); }
         }
@@ -864,17 +872,21 @@ async function startSocket(number) {
     try {
       const names = participants.map((p) => '@' + p.split('@')[0]).join(', ');
       let text = null;
+      const botName = (session.settings.botName || '').trim() || 'NAWAB ZADA MD';
       if (action === 'add') {
         text = session.settings.welcomeText
           ? session.settings.welcomeText.replaceAll('{user}', names)
-          : `Welcome ${names}! 👋 ${(session.settings.botName || '').trim() || 'Nawab Zada MD'} me khushamdeed. .menu likhein.`;
+          : `╭━━━〔 👋 *WELCOME* 〕━━━╮\nKhushamdeed ${names}! 🎉\nIs number par *${botName}* auto bot laga hai — .menu likhein, sab commands milengi.\nApne number par bot lagana hai to .bot likhein 🤖\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
       } else if (action === 'remove') {
         text = session.settings.goodbyeText
           ? session.settings.goodbyeText.replaceAll('{user}', names)
-          : `Allah Hafiz ${names}.`;
+          : `╭━━━〔 👋 *ALLAH HAFIZ* 〕━━━╮\n${names} group se chale gaye.\n— *${botName}* 🤖\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
       }
       if (text) {
-        await sock.sendMessage(id, { text, mentions: participants });
+        const fwdCtx = forwardContextInfo(await getChannelForward(number));
+        const payload = { text, mentions: participants };
+        if (fwdCtx) payload.contextInfo = fwdCtx;
+        await sock.sendMessage(id, payload);
       }
     } catch (err) {
       log('group update failed:', err.message);
@@ -915,17 +927,40 @@ async function restoreSessions() {
 const WATCHDOG_SILENCE_MS = 20 * 60 * 1000;
 const WATCHDOG_MIN_RESTART_GAP_MS = 15 * 60 * 1000;
 const WATCHDOG_PROBE_TIMEOUT_MS = 10000;
+const WATCHDOG_PROBE_EVERY_MS = 10 * 60 * 1000; // v4.7.0: har 10 min probe
 
 async function probeSession(session) {
   const sock = session.sock;
-  if (!sock || typeof sock.sendPresenceUpdate !== 'function') return false;
+  if (!sock) return false;
+  // v4.7.0 mazboot probe: asal IQ ping roundtrip — presence update
+  // zombie connection par bhi "ok" ho jata tha. Boss report
+  // 2026-12-22: ****01 aadha-ghanta chal kar connected dikhta lekin
+  // working band, aur watchdog kabhi fire hi nahi hua (restarts 0)
+  // kyunki status/activity se lastActivityAt taaza rehta tha.
+  const attempt = async () => {
+    if (typeof sock.query === 'function') {
+      await sock.query({
+        tag: 'iq',
+        attrs: { to: 's.whatsapp.net', type: 'get', xmlns: 'w:p' },
+        content: [{ tag: 'ping' }],
+      });
+    } else if (typeof sock.sendPresenceUpdate === 'function') {
+      await sock.sendPresenceUpdate('available');
+    } else {
+      throw new Error('probe ka tareeqa nahi');
+    }
+  };
   try {
     await Promise.race([
-      sock.sendPresenceUpdate('available'),
+      attempt(),
       new Promise((_, rej) => setTimeout(() => rej(new Error('probe timeout')), WATCHDOG_PROBE_TIMEOUT_MS)),
     ]);
+    session.lastProbeAt = new Date().toISOString();
+    session.lastProbeOk = true;
     return true;
   } catch {
+    session.lastProbeAt = new Date().toISOString();
+    session.lastProbeOk = false;
     return false;
   }
 }
@@ -933,9 +968,14 @@ async function probeSession(session) {
 async function watchdogTick(now = Date.now()) {
   for (const [number, session] of sessions.entries()) {
     if (session.state !== 'open' || !session.sock) continue;
-    const silentFor = now - (session.lastActivityAt || 0);
-    if (silentFor < WATCHDOG_SILENCE_MS) continue;
     if (now - (session.lastWatchdogRestartAt || 0) < WATCHDOG_MIN_RESTART_GAP_MS) continue;
+    // v4.7.0: har 10 minute me HAR open session ka probe — activity ho
+    // ya na ho. Sirf khamoshi par probe karne se zombie pakra nahi
+    // jata tha (status broadcasts activity taaza rakhte thay).
+    const sinceProbe = now - (session.lastProbeCheckAt || 0);
+    const silentFor = now - (session.lastActivityAt || 0);
+    if (sinceProbe < WATCHDOG_PROBE_EVERY_MS && silentFor < WATCHDOG_SILENCE_MS) continue;
+    session.lastProbeCheckAt = now;
     const alive = await probeSession(session);
     if (alive) {
       // Zinda hai, sirf khamosh tha — activity taaza kar dein.
@@ -1002,6 +1042,9 @@ async function onMessage(number, msg) {
     try { await sock.readMessages([msg.key]); } catch { /* ignore */ }
   }
 
+  // v4.7.0: view-once asal message cache karein (.vv isi se kholega).
+  cacheViewOnce(session, msg);
+
   // --- Anti-viewonce: view-once media ko dobara bhej dein.
   // v4.6.0: shared unwrapViewOnce helper (.vv bhi yahi use karta hai)
   // — direct viewOnce flag aur bare media case bhi pakarta hai.
@@ -1040,12 +1083,16 @@ async function onMessage(number, msg) {
     if (!settings.antiDelete) return;
     const list = session.recentTexts.get(jid) || [];
     const orig = list.find((x) => x.key?.id === proto.key.id);
+    const fwdCtx = forwardContextInfo(await getChannelForward(number));
+    const sendDel = (text) => {
+      const payload = { text };
+      if (fwdCtx) payload.contextInfo = fwdCtx;
+      return sock.sendMessage(jid, payload);
+    };
     if (orig) {
-      await sock.sendMessage(jid, {
-        text: `🗑️ Anti-delete: ek message delete hua tha:\n\n"${orig.text}"\n— ${orig.sender.split('@')[0]}`,
-      });
+      await sendDel(`╭━━━〔 🗑️ *ANTI-DELETE* 〕━━━╮\n@${orig.sender.split('@')[0]} ne message delete kiya tha:\n\n"${orig.text}"\n🤖 *NAWAB ZADA MD* ne pakar liya!\n╰━━━━━━━━━━━━━━━━━━━━━━╯`);
     } else {
-      await sock.sendMessage(jid, { text: '🗑️ Anti-delete: ek message delete hua (text save nahi tha).' });
+      await sendDel('╭━━━〔 🗑️ *ANTI-DELETE* 〕━━━╮\nEk message delete hua tha (text save nahi tha).\n🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯');
     }
     return;
   }
@@ -1111,21 +1158,31 @@ async function onMessage(number, msg) {
         const key = `${jid}:${senderJid}`;
         const n = (offenses.get(key) || 0) + 1;
         offenses.set(key, n);
+        // v4.7.0 Boss order: stylish warning, channel se forwarded —
+        // "mere number par auto bot laga hai, link allow nahi, admin
+        // hota to remove kar deta" wali baat saaf likhi ho.
+        const fwdCtx = forwardContextInfo(await getChannelForward(number));
+        const warnSend = (text) => {
+          const payload = { text, mentions: [senderJid] };
+          if (fwdCtx) payload.contextInfo = fwdCtx;
+          return sock.sendMessage(jid, payload);
+        };
+        const botLine = `🤖 Mere number par *NAWAB ZADA MD* auto WhatsApp bot laga hua hai.`;
         try {
           if (n >= 2) {
             if (botAdmin) {
               try {
                 await sock.groupParticipantsUpdate(jid, [senderJid], 'remove');
-                await sock.sendMessage(jid, { text: `🚫 @${jidDigits(senderJid)} ko dobara link bhejne par group se nikaal diya gaya.`, mentions: [senderJid] });
+                await warnSend(`╭━━━〔 🚫 *LINK ALERT* 〕━━━╮\n${botLine}\n@${jidDigits(senderJid)} aap ne dobara link share ki hai — is group me link allow nahi hai, is liye aap ko group se nikaal diya gaya hai.\n╰━━━━━━━━━━━━━━━━━━━━━━╯`);
               } catch (err) {
                 log('antilink kick failed:', err.message);
-                await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — dobara link bheja hai, lekin remove nahi ho saka (bot ko group admin banao).`, mentions: [senderJid] });
+                await warnSend(`╭━━━〔 ⚠️ *LINK ALERT* 〕━━━╮\n${botLine}\n@${jidDigits(senderJid)} aap ne dobara link share ki hai — is group me link allow nahi hai. Agar main group admin hota to aap ko remove kar deta.\n╰━━━━━━━━━━━━━━━━━━━━━━╯`);
               }
             } else {
-              await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — dobara link bheja hai. Bot group admin nahi hai, is liye remove nahi kar saka.`, mentions: [senderJid] });
+              await warnSend(`╭━━━〔 ⚠️ *LINK ALERT* 〕━━━╮\n${botLine}\n@${jidDigits(senderJid)} aap ne dobara link share ki hai — is group me link allow nahi hai. Agar main group admin hota to aap ko remove kar deta.\n╰━━━━━━━━━━━━━━━━━━━━━━╯`);
             }
           } else {
-            await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — is group me links allow nahi hain. Dobara link bheja to group se nikaal diya jayega.`, mentions: [senderJid] });
+            await warnSend(`╭━━━〔 ⚠️ *LINK ALERT* 〕━━━╮\n${botLine}\n@${jidDigits(senderJid)} aap ne group me link share ki hai — is group me link allow nahi hai. Dobara link bheja to remove kar diya jayega.\n╰━━━━━━━━━━━━━━━━━━━━━━╯`);
           }
         } catch { /* warning bhi na ja sake to bhi delete ho chuka */ }
         return;
@@ -1134,7 +1191,10 @@ async function onMessage(number, msg) {
       await deleteMsg();
       if (warnOnce(session, `${jid}:${senderJid}:${reason}`)) {
         try {
-          await sock.sendMessage(jid, { text: `⚠️ @${jidDigits(senderJid)} — ghalat zubaan use na karein.`, mentions: [senderJid] });
+          const fwdB = forwardContextInfo(await getChannelForward(number));
+          const payloadB = { text: `╭━━━〔 ⚠️ *WARNING* 〕━━━╮\n@${jidDigits(senderJid)} — ghalat zubaan use na karein.\n🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`, mentions: [senderJid] };
+          if (fwdB) payloadB.contextInfo = fwdB;
+          await sock.sendMessage(jid, payloadB);
         } catch { /* ignore */ }
       }
       return;
@@ -1146,11 +1206,6 @@ async function onMessage(number, msg) {
     // error user ko kabhi raw text me nahi jata — sirf chhota saaf message.
     let reply = null;
     try {
-      // Voice guidance (owner order 2026-12-05 ~18:06 PKT, LAZMI):
-      // main command par pehle guide voice note, phir output/answer.
-      // sendVoiceGuide khud fail-safe hai (file na ho ya channel na
-      // mile to bhi command chalegi) — is liye yahan await safe hai.
-      await sendVoiceGuide(sock, jid, number, parsed.command);
       reply = await handleCommand({
       sock,
       msg,
@@ -1184,6 +1239,12 @@ async function onMessage(number, msg) {
         });
         return buf;
       },
+      // v4.7.0 .vv fix: asal view-once message cache se milega
+      // (quoted copy me download wala hissa hota hi nahi).
+      getCachedViewOnce: (id) => {
+        const hit = session.viewOnceCache?.get(id);
+        return hit && Date.now() - hit.at < 24 * 60 * 60 * 1000 ? hit : null;
+      },
       });
     } catch (err) {
       log('command failed:', parsed.command, err.message);
@@ -1193,18 +1254,15 @@ async function onMessage(number, msg) {
       return;
     }
     if (reply) {
-      // .menu/.list/.help ka text bhi channel se forwarded dikhe.
-      const isList = ['menu', 'list', 'help'].includes(parsed.command);
-      const fwdCtx = isList ? forwardContextInfo(await getChannelForward(number)) : null;
-      // Command ka text jawab — clean text, NO channel link (owner order
-      // 2026-12-04: link sirf .list poster caption, media captions aur
-      // voice note ke saath; har message ke saath nahi).
+      // v4.7.0 Boss order: HAR command ka jawab channel se forwarded
+      // dikhe (gaana, AI, group tools — sab stylish channel style me).
+      const fwdCtx = forwardContextInfo(await getChannelForward(number));
       const payload = { text: reply };
       if (fwdCtx) payload.contextInfo = fwdCtx;
       await sock.sendMessage(jid, payload, { quoted: msg });
-      // Voice note under .menu / .list (and .help) when enabled — bhi
-      // channel se forwarded (task 6), channel me post kiye baghair.
-      if (settings.voice && isList) {
+      // v4.7.0: SIRF ek voice — .list par (Boss order). Voice batati
+      // hai ke bot is number par laga hai, .bot likho to link milegi.
+      if (parsed.command === 'list') {
         await sendVoiceNote(sock, jid, fwdCtx);
       }
     }
@@ -1270,6 +1328,9 @@ app.get('/status', async (req, res) => {
     watchdogRestarts: s.watchdogRestarts || 0,
     statusesSeen: s.statusesSeen || 0,
     lastStatusAt: s.lastStatusAt || null,
+    lastStatusError: s.lastStatusError || null,
+    lastProbeAt: s.lastProbeAt || null,
+    lastProbeOk: s.lastProbeOk ?? null,
   }));
   const pairedCount = list.filter((s) => s.paired).length;
   const anyOpen = list.some((s) => s.state === 'open');
@@ -1464,4 +1525,4 @@ app.listen(PORT, () => {
 
 // Tests ke liye export (server phir bhi chalu hota hai — test process
 // end par process.exit karta hai).
-module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, localGreetingReply, sendPairWelcome, sendVoiceGuide, VOICE_GUIDE_FILES, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, watchdogTick, _sessions: sessions };
+module.exports = { shouldGreet, warnOnce, handleCall, handleStatus, handlePlainMessage, localGreetingReply, sendPairWelcome, onMessage, applySettingsPatch, DEFAULT_SETTINGS, getChannelForward, forwardContextInfo, armScheduled, watchdogTick, cacheViewOnce, _sessions: sessions };

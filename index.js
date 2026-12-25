@@ -486,7 +486,7 @@ async function handleVoiceReply(session, msg, number, text) {
   const heard = (stt?.text || '').trim();
   if (!heard) return false;
   const botName = (settings.botName || '').trim() || 'Nawab Zada MD';
-  const prompt = 'Tum ' + botName + ' WhatsApp bot ho. User ne voice note me kaha: "' + heard + '". Is ka mukhtasar, dostana jawab Roman Urdu me do, 2-3 jumle. Sirf jawab likho.';
+  const prompt = 'Tum ' + botName + ' WhatsApp bot ho. User ne voice note me kaha: "' + heard + '". Is ka mukhtasar, dostana jawab SIRF Urdu script (اردو) me do, 2-3 jumle. Roman Urdu bilkul nahi. Sirf jawab likho.';
   const ai = await askAI({ env, settings }, prompt);
   const reply = ai.ok ? ai.text : 'Assalam-o-Alaikum! Aap ki voice mil gayi, shukriya. .menu likhein, main hazir hoon.';
   // Google TTS Urdu (tukron me)
@@ -1002,7 +1002,7 @@ async function startSocket(number) {
       if (action === 'add') {
         text = session.settings.welcomeText
           ? session.settings.welcomeText.replaceAll('{user}', names)
-          : `╭━━━〔 👋 *WELCOME* 〕━━━╮\nKhushamdeed ${names}! 🎉\nIs number par *${botName}* auto bot laga hai — .menu likhein, sab commands milengi.\nApne number par bot lagana hai to .bot likhein 🤖\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+          : `╭━━━〔 👋 *KHUSHAMDEED* 〕━━━╮\n🌹 ${names} 🌹\nAap ko is group mein dil se khushamdeed! 🎉\nTamam members ki taraf se aap ka isteqbal hai — umeed hai aap ko yahan bohat acha lagega. 😊\nIs number par *${botName}* auto bot laga hai, .menu likhein sab commands milengi.\nApne number par bot lagana hai to .bot likhein 🤖\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
       } else if (action === 'remove') {
         text = session.settings.goodbyeText
           ? session.settings.goodbyeText.replaceAll('{user}', names)
@@ -1010,29 +1010,31 @@ async function startSocket(number) {
       }
       if (text) {
         const fwdCtx = forwardContextInfo(await getChannelForward(number));
-        // v4.7.1 Boss pasand 2026-12-25: WELCOME CARD — naya member
-        // aaye to uski profile photo ke saath welcome card jaye.
-        // Photo privacy par na mile to bot poster lag jaye.
-        let img = null;
+        // Welcome: choti si profile photo logo ki tarah (.ping style),
+        // bari photo NAHI (Boss 2026-12-25)
+        let thumb = null, thumbUrl = null;
         if (action === 'add' && pJids.length === 1) {
           try {
-            const dpUrl = await sock.profilePictureUrl(pJids[0], 'image');
-            if (dpUrl) img = { url: dpUrl };
+            thumbUrl = await sock.profilePictureUrl(pJids[0], 'preview');
+            if (thumbUrl) {
+              const r = await fetch(thumbUrl);
+              if (r.ok) thumb = Buffer.from(await r.arrayBuffer());
+            }
           } catch { /* privacy */ }
-          if (!img) {
-            const posterPath = path.join(__dirname, 'channel-poster.webp');
-            if (fs.existsSync(posterPath)) img = fs.readFileSync(posterPath);
-          }
         }
-        if (img) {
-          const payload = { image: img, caption: text, mentions: pJids };
-          if (fwdCtx) payload.contextInfo = fwdCtx;
-          await sock.sendMessage(id, payload);
-        } else {
-          const payload = { text, mentions: pJids };
-          if (fwdCtx) payload.contextInfo = fwdCtx;
-          await sock.sendMessage(id, payload);
+        const ctxInfo = { ...(fwdCtx || {}), mentionedJid: pJids };
+        if (thumb || thumbUrl) {
+          ctxInfo.externalAdReply = {
+            title: '👋 Khushamdeed!',
+            body: botName,
+            thumbnailUrl: thumbUrl || undefined,
+            ...(thumb ? { jpegThumbnail: thumb } : {}),
+            mediaType: 1,
+            renderLargerThumbnail: false,
+            sourceUrl: 'https://whatsapp.com/channel/0029VbAkDY78fewkogz8ci0Y',
+          };
         }
+        await sock.sendMessage(id, { text, contextInfo: ctxInfo });
       }
     } catch (err) {
       log('group update failed:', err.message);

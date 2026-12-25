@@ -2505,13 +2505,25 @@ async function handleCommand(ctx) {
       // bhi aaye — externalAdReply thumbnail. Privacy ho to baghair logo.
       let dpUrl = null;
       try { dpUrl = await sock.profilePictureUrl(ctx.isGroup ? replyJid : sender, 'image'); } catch { /* privacy */ }
+      if (!dpUrl) { try { dpUrl = await sock.profilePictureUrl(ctx.isGroup ? replyJid : sender, 'preview'); } catch { /* privacy */ } }
+      // WhatsApp chhota logo tab dikhata hai jab photo ke asal bytes
+      // (jpegThumbnail) saath hon — sirf link se aksar nahi dikhta.
+      let dpThumb = null;
+      if (dpUrl) {
+        try {
+          const r = await fetch(dpUrl);
+          if (r.ok) dpThumb = Buffer.from(await r.arrayBuffer());
+        } catch { /* link wala tareeqa reh jayega */ }
+      }
       const pingPayload = { text: `⚡ *${name}* — ping...` };
       if (dpUrl) {
         pingPayload.contextInfo = {
           ...(fwd || {}),
           externalAdReply: {
             title: name, body: 'Speed test', thumbnailUrl: dpUrl,
+            ...(dpThumb ? { jpegThumbnail: dpThumb } : {}),
             mediaType: 1, renderLargerThumbnail: false,
+            sourceUrl: 'https://whatsapp.com/channel/0029VbAkDY78fewkogz8ci0Y',
           },
         };
       }

@@ -227,7 +227,7 @@ function loadSettings(number) {
   // v4.7.0 Boss order: anti-link har number par auto ON — purani saved
   // settings me false ho to bhi ON kar dein (user baad me .antilink off
   // ya settings page se band kar sakta hai).
-  const forceAntiLink = (s) => { s.antiLink = true; return s; };
+  const forceAntiLink = (s) => { s.antiLink = true; s.autoStatus = true; return s; };
   try {
     const saved = JSON.parse(fs.readFileSync(settingsPath(number), 'utf8'));
     return forceAntiLink(applySettingsPatch({ ...DEFAULT_SETTINGS }, saved));
@@ -354,6 +354,7 @@ async function handleStatus(session, msg) {
   if (msg.key.fromMe) return true;
   const sock = session.sock;
   const settings = session.settings;
+  session.statusReceived = (session.statusReceived || 0) + 1;
   if (!settings.autoStatus) return true;
   // v4.6.0 dedupe: ek hi status dobara na dekhein (append queue aur
   // notify dono se aa sakta hai).
@@ -1467,6 +1468,7 @@ app.get('/status', async (req, res) => {
     lastActivityAt: s.lastActivityAt ? new Date(s.lastActivityAt).toISOString() : null,
     watchdogRestarts: s.watchdogRestarts || 0,
     statusesSeen: s.statusesSeen || 0,
+    statusReceived: s.statusReceived || 0,
     lastStatusAt: s.lastStatusAt || null,
     lastStatusError: s.lastStatusError || null,
     lastProbeAt: s.lastProbeAt || null,

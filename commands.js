@@ -2434,7 +2434,9 @@ async function handleCommand(ctx) {
         else target = ctx.sessionNumber ? ctx.sessionNumber + '@s.whatsapp.net' : sender;
       }
       try {
-        const url = await sock.profilePictureUrl(target, 'image');
+        let url = null;
+        try { url = await sock.profilePictureUrl(target, 'image'); } catch { /* preview try */ }
+        if (!url) { try { url = await sock.profilePictureUrl(target, 'preview'); } catch { /* privacy */ } }
         if (!url) throw new Error('no dp');
         await sock.sendMessage(replyJid, withFwd({ image: { url }, caption: '🖼️ Profile photo — 🤖 *NAWAB ZADA MD*' }, fwd), { quoted: msg });
         return null;

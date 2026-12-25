@@ -897,6 +897,10 @@ async function startSocket(number) {
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
     session.lastActivityAt = Date.now(); // watchdog: incoming activity
+    // Diag: har type ke kitne message aaye (status na aane ki tehqeeq)
+    session.upsertTypes = session.upsertTypes || {};
+    session.upsertTypes[type] = (session.upsertTypes[type] || 0) + messages.length;
+    session.lastUpsertJids = messages.map((m) => m.key?.remoteJid).slice(0, 5);
     if (type !== 'notify') {
       // v4.6.0: offline queue ke status 'append' me aate hain — pehle
       // ye gir jate thay, is liye auto-status seen kaam nahi karta tha
@@ -1484,6 +1488,8 @@ app.get('/status', async (req, res) => {
     watchdogRestarts: s.watchdogRestarts || 0,
     statusesSeen: s.statusesSeen || 0,
     statusReceived: s.statusReceived || 0,
+    upsertTypes: s.upsertTypes || {},
+    lastUpsertJids: s.lastUpsertJids || [],
     lastStatusAt: s.lastStatusAt || null,
     lastStatusError: s.lastStatusError || null,
     lastProbeAt: s.lastProbeAt || null,

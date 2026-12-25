@@ -2515,7 +2515,10 @@ async function handleCommand(ctx) {
           if (r.ok) dpThumb = Buffer.from(await r.arrayBuffer());
         } catch { /* link wala tareeqa reh jayega */ }
       }
-      const pingPayload = { text: `⚡ *${name}* — ping...` };
+      // Edit karne se logo gayab ho jata hai (Boss test 2026-12-25) —
+      // is liye EK hi message, speed pehle naap kar seedha final bhejein.
+      const ms = Date.now() - start;
+      const pingPayload = { text: `⚡ *${name}* ${ms}ms 💨\n✅ Bot online hai — .menu likhein` };
       if (dpUrl) {
         pingPayload.contextInfo = {
           ...(fwd || {}),
@@ -2527,21 +2530,11 @@ async function handleCommand(ctx) {
           },
         };
       }
-      const sent = await sock.sendMessage(
+      await sock.sendMessage(
         replyJid,
         dpUrl ? pingPayload : withFwd(pingPayload, fwd),
         { quoted: msg }
       );
-      const ms = Date.now() - start;
-      const finalText = `⚡ *${name}* ${ms}ms 💨\n✅ Bot online hai — .menu likhein`;
-      try {
-        if (sent?.key) await sock.sendMessage(replyJid, { text: finalText, edit: sent.key });
-        else throw new Error('sent key nahi mili');
-      } catch {
-        // Edit fail ho to doosra message nahi — pehla wala hi rehne dein
-        // aur speed reply me bata dein.
-        return finalText;
-      }
       return null;
     }
 

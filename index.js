@@ -799,6 +799,10 @@ async function startSocket(number) {
     browser: Browsers.windows('Chrome'),
     printQRInTerminal: false, // pairing-code only, no QR
     syncFullHistory: false,
+    // Boss test 2026-12-25: status bot tak pohanch hi nahi raha tha
+    // (statusReceived 0). WhatsApp offline linked device ko status
+    // push nahi karta — online rehna zaroori hai.
+    markOnlineOnConnect: true,
   });
   session.sock = sock;
 
@@ -836,6 +840,8 @@ async function startSocket(number) {
         session.lastActivityAt = Date.now();
         session.watchdogRestarting = false;
         armScheduled(number);
+        // Online presence — status push ke liye (upar wali wajah).
+        sock.sendPresenceUpdate('available').catch(() => {});
         // Pairing-complete welcome — sirf pehli dafa open hone par
         // (sendPairWelcome khud marker file se dobara bhejna rokta hai).
         if (!wasOpen) sendPairWelcome(session, number).catch((err) => log('pair welcome failed:', err.message));

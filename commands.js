@@ -152,6 +152,7 @@ const COMMANDS = [
   { cmd: 'autoreact', cat: 'SETTINGS', desc: 'auto-emoji on/off (owner)' },
   { cmd: 'antidelete', cat: 'SETTINGS', desc: 'anti-delete on/off (owner)' },
   { cmd: 'antiviewonce', cat: 'SETTINGS', desc: 'anti-viewonce on/off (owner)' },
+  { cmd: 'voicereply', cat: 'SETTINGS', desc: 'voice note ka Urdu voice jawab on/off (owner)' },
   { cmd: 'statusview', cat: 'SETTINGS', desc: 'auto-status on/off (owner)' },
   { cmd: 'aiautoreply', cat: 'SETTINGS', desc: 'AI auto-reply on/off (owner)' },
   { cmd: 'antilink', cat: 'SETTINGS', desc: 'anti-link on/off (owner)' },
@@ -3765,7 +3766,8 @@ async function handleCommand(ctx) {
     case 'aiautoreply':
     case 'antilink':
     case 'antibadword':
-    case 'anticall': {
+    case 'anticall':
+    case 'voicereply': {
       const err = needOwner();
       if (err) return err;
       const keyMap = {
@@ -3780,6 +3782,7 @@ async function handleCommand(ctx) {
         antilink: 'antiLink',
         antibadword: 'antiBadword',
         anticall: 'antiCall',
+        voicereply: 'voiceReply',
       };
       const key = keyMap[command];
       const arg = (args[0] || '').toLowerCase();

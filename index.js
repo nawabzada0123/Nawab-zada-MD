@@ -151,7 +151,7 @@ const DEFAULT_SETTINGS = {
   aiApiUrl: '',        // AI Connect — AI API URL (khaali = server env default)
   aiModel: '',         // AI Connect — AI model (khaali = server env default)
   aiAutoReply: false,  // AI auto-reply — plain messages ka AI jawab (default OFF, owner order 2026-12-04)
-  voiceReply: false,   // Urdu voice jawab inbox me (default OFF, Boss 2026-12-25)
+  voiceReply: true,    // Urdu voice jawab inbox me (Boss 2026-12-25, .voicereply off se band)
   dailyPoster: false,  // roz subah status poster inbox me (default OFF)
   namazReminder: false, // namaz waqt yaad-dehani inbox me (default OFF)
   mode: 'public',     // public | self (self = only owner commands work)
@@ -460,6 +460,49 @@ function localGreetingReply(text, senderName, botName) {
 // Dono OFF hon to poori khamoshi — na AI jawab, na greeting.
 // Commands is se mutasir nahi hote (wo upar handle ho chuke hain).
 // Returns true agar kuch bheja gaya.
+// Voice reply (Boss 2026-12-25): inbox me voice note aaye to sun kar
+// Urdu voice me jawab. STT free no-key service, AI wahi askAI engine,
+// TTS Google Urdu. Group me NAHI (Boss: group me shor hoga).
+async function handleVoiceReply(session, msg, number) {
+  const sock = session.sock;
+  const settings = session.settings;
+  if (!settings.voiceReply) return false;
+  const jid = msg.key.remoteJid;
+  if (jid.endsWith('@g.us') || jid === 'status@broadcast') return false;
+  const audio = msg.message?.audioMessage;
+  if (!audio) return false;
+  const buf = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+  if (!buf || !buf.length) return false;
+  const form = new FormData();
+  form.append('file', new Blob([buf], { type: 'audio/ogg' }), 'voice.ogg');
+  const sttRes = await fetch('https://slop.her.st/v1/audio/transcriptions', { method: 'POST', body: form });
+  const stt = await sttRes.json().catch(() => null);
+  const heard = (stt?.text || '').trim();
+  if (!heard) return false;
+  const botName = (settings.botName || '').trim() || 'Nawab Zada MD';
+  const prompt = 'Tum ' + botName + ' WhatsApp bot ho. User ne voice note me kaha: "' + heard + '". Is ka mukhtasar, dostana jawab Roman Urdu me do, 2-3 jumle. Sirf jawab likho.';
+  const ai = await askAI({ env, settings }, prompt);
+  const reply = ai.ok ? ai.text : 'Assalam-o-Alaikum! Aap ki voice mil gayi, shukriya. .menu likhein, main hazir hoon.';
+  // Google TTS Urdu (tukron me)
+  const chunks = [];
+  let rest = reply.slice(0, 500);
+  while (rest.length > 180) { let cut = rest.lastIndexOf(' ', 180); if (cut < 60) cut = 180; chunks.push(rest.slice(0, cut).trim()); rest = rest.slice(cut).trim(); }
+  if (rest) chunks.push(rest);
+  const parts = [];
+  for (const chunk of chunks) {
+    const url = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ur&q=' + encodeURIComponent(chunk);
+    const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (!r.ok) return false;
+    parts.push(Buffer.from(await r.arrayBuffer()));
+  }
+  const mp3 = Buffer.concat(parts);
+  const fwd = forwardContextInfo(await getChannelForward(number));
+  const payload = { audio: mp3, mimetype: 'audio/mpeg', ptt: true };
+  if (fwd) payload.contextInfo = fwd;
+  await sock.sendMessage(jid, payload, { quoted: msg });
+  return true;
+}
+
 async function handlePlainMessage(session, msg, text, number) {
   const sock = session.sock;
   const settings = session.settings;
@@ -1440,7 +1483,8 @@ async function onMessage(number, msg) {
   // (Auto-emoji par koi limit nahi — wo har message par lagta hai.)
   if (!msg.key.fromMe) {
     try {
-      await handlePlainMessage(session, msg, text, number);
+      const voiced = await handleVoiceReply(session, msg, number).catch((e) => { log('voice reply failed:', e.message); return false; });
+      if (!voiced) await handlePlainMessage(session, msg, text, number);
     } catch (err) {
       log('auto-reply failed:', err.message);
     }

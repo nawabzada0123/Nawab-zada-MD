@@ -2424,7 +2424,15 @@ async function handleCommand(ctx) {
     }
 
     case 'dp': {
-      const target = resolveTarget(ctx) || sender;
+      // Boss rule 2026-12-25: group me .dp = group ki DP; inbox me owner
+      // bheje to saamne wale ki DP; koi aur bheje to owner ki DP.
+      // Reply/mention ho to usi banday ki DP sab se pehle.
+      let target = resolveTarget(ctx);
+      if (!target) {
+        if (ctx.isGroup) target = replyJid;
+        else if (msg.key.fromMe) target = replyJid;
+        else target = ctx.sessionNumber ? ctx.sessionNumber + '@s.whatsapp.net' : sender;
+      }
       try {
         const url = await sock.profilePictureUrl(target, 'image');
         if (!url) throw new Error('no dp');

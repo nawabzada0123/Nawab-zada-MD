@@ -799,10 +799,9 @@ async function startSocket(number) {
     browser: Browsers.windows('Chrome'),
     printQRInTerminal: false, // pairing-code only, no QR
     syncFullHistory: false,
-    // Fast connect (Boss 2026-12-25: code ke baad 1 minute): history
-    // sync bilkul band + init queries band — socket jaldi khulta hai.
-    shouldSyncHistoryMessage: () => false,
-    fireInitQueries: false,
+    // NOTE 2026-12-25: history-sync/init-queries band karne se status
+    // aana ruk gaya (statusReceived 0) — is liye ye ON rehte hain.
+    // Connect ki susti ka asal fix 515 foran-reconnect hai.
     // Boss test 2026-12-25: status bot tak pohanch hi nahi raha tha
     // (statusReceived 0). WhatsApp offline linked device ko status
     // push nahi karta — online rehna zaroori hai.

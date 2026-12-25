@@ -2499,9 +2499,23 @@ async function handleCommand(ctx) {
       // speed likh dete hain — do message nahi jate.
       const start = Date.now();
       const name = botDisplayName(ctx).toUpperCase();
+      // Boss 2026-12-25: .ping ke saath sender/group ka chhota logo (DP)
+      // bhi aaye — externalAdReply thumbnail. Privacy ho to baghair logo.
+      let dpUrl = null;
+      try { dpUrl = await sock.profilePictureUrl(ctx.isGroup ? replyJid : sender, 'image'); } catch { /* privacy */ }
+      const pingPayload = { text: `⚡ *${name}* — ping...` };
+      if (dpUrl) {
+        pingPayload.contextInfo = {
+          ...(fwd || {}),
+          externalAdReply: {
+            title: name, body: 'Speed test', thumbnailUrl: dpUrl,
+            mediaType: 1, renderLargerThumbnail: false,
+          },
+        };
+      }
       const sent = await sock.sendMessage(
         replyJid,
-        withFwd({ text: `⚡ *${name}* — ping...` }, fwd),
+        dpUrl ? pingPayload : withFwd(pingPayload, fwd),
         { quoted: msg }
       );
       const ms = Date.now() - start;

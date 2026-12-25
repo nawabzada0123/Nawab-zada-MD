@@ -1276,7 +1276,7 @@ async function onMessage(number, msg) {
 
   // Voice reply: inbox voice note (bina text) ya group me voice ko
   // reply karke .ai — dono yahan, command se pehle.
-  if (!msg.key.fromMe && (msg.message?.audioMessage || /^\.ai\b/i.test((text || '').trim()))) {
+  if ((msg.message?.audioMessage && !msg.key.fromMe) || /^\.ai\b/i.test((text || '').trim())) {
     const voiced = await handleVoiceReply(session, msg, number, text).catch((e) => { log('voice reply failed:', e.message); return false; });
     if (voiced) return;
   }

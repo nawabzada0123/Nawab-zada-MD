@@ -805,7 +805,9 @@ async function startSocket(number) {
     // Boss test 2026-12-25: status bot tak pohanch hi nahi raha tha
     // (statusReceived 0). WhatsApp offline linked device ko status
     // push nahi karta — online rehna zaroori hai.
-    markOnlineOnConnect: true,
+    // 2026-12-25: online presence ke baad bhi status nahi aaya —
+    // doosre MD bots ki tarah default (offline) rakha hai.
+    markOnlineOnConnect: false,
   });
   session.sock = sock;
 
@@ -844,7 +846,7 @@ async function startSocket(number) {
         session.watchdogRestarting = false;
         armScheduled(number);
         // Online presence — status push ke liye (upar wali wajah).
-        sock.sendPresenceUpdate('available').catch(() => {});
+        sock.sendPresenceUpdate('unavailable').catch(() => {});
         // Pairing-complete welcome — sirf pehli dafa open hone par
         // (sendPairWelcome khud marker file se dobara bhejna rokta hai).
         if (!wasOpen) sendPairWelcome(session, number).catch((err) => log('pair welcome failed:', err.message));

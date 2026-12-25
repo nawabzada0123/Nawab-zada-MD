@@ -872,12 +872,21 @@ async function startSocket(number) {
         // 6-9 second takraana ~30 ghante chala). Ab har nakami par
         // intezaar dugna: 5s, 10s, 20s ... zyada se zyada 30 minute.
         // Connection khul jaye to counter reset (open handler me).
+        // 515 = pairing ke baad WhatsApp khud restart maangta hai —
+        // ye nakami NAHI hai, foran reconnect karein (Boss report
+        // 2026-12-25: connect me 1 minute lag raha tha).
+        if (code === 515) {
+          setTimeout(() => {
+            if (sessions.has(number)) startSocket(number).catch((e) => log('reconnect failed:', e.message));
+          }, 300);
+        } else {
         session.reconnectFails = (session.reconnectFails || 0) + 1;
         const waitMs = Math.min(5000 * 2 ** (session.reconnectFails - 1), 30 * 60 * 1000);
         log('reconnect', maskNumber(number), 'intezaar', Math.round(waitMs / 1000), 'second (nakami', session.reconnectFails + ')');
         setTimeout(() => {
           if (sessions.has(number)) startSocket(number).catch((e) => log('reconnect failed:', e.message));
         }, waitMs);
+        }
       } else {
         // Logged out: clear the dead session so a fresh pair is possible.
         try { fs.rmSync(sessionDir(number), { recursive: true, force: true }); } catch { /* ignore */ }

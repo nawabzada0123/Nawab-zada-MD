@@ -835,7 +835,7 @@ async function startSocket(number) {
   try {
     version = (await Promise.race([
       fetchLatestBaileysVersion(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('version fetch timeout')), 2000)),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('version fetch timeout')), 800)),
     ])).version;
   } catch (err) {
     log('Could not fetch latest WA version, using default:', err.message);
@@ -1700,8 +1700,8 @@ app.post('/pair', async (req, res) => {
     const session = sessions.get(number);
     // Socket ready ka wait — v4.5.0: 10s se 5s (WS connect aam tor par
     // 1-2s me ho jata hai; version fetch par bhi 2s timeout lag gaya hai).
-    for (let i = 0; i < 10 && session.state === 'connecting'; i++) {
-      await new Promise((r) => setTimeout(r, 500));
+    for (let i = 0; i < 25 && session.state === 'connecting'; i++) {
+      await new Promise((r) => setTimeout(r, 200));
     }
     const code = await s.requestPairingCode(number);
     pairTrackByNumber.set(number, { lastIssueAt: Date.now(), lastCodeExpiresAt: Date.now() + 30_000, lastError: null });

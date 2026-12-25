@@ -469,16 +469,13 @@ async function handleVoiceReply(session, msg, number, text) {
   if (!settings.voiceReply) return false;
   const jid = msg.key.remoteJid;
   if (jid === 'status@broadcast') return false;
-  let audio = msg.message?.audioMessage;
-  let audioMsg = msg;
-  if (jid.endsWith('@g.us')) {
-    // Group me sirf tab: voice ko reply karke .ai likha jaye (Boss 2026-12-25)
-    if (!/^\.ai\b/i.test((text || '').trim())) return false;
-    const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
-    if (!quoted?.audioMessage) return false;
-    audio = quoted.audioMessage;
-    audioMsg = { key: { remoteJid: jid, id: msg.message.extendedTextMessage.contextInfo.stanzaId, participant: msg.message.extendedTextMessage.contextInfo.participant }, message: quoted };
-  }
+  // SIRF tab: kisi ki voice ko reply karke .ai likha jaye (Boss
+  // 2026-12-25 — inbox auto voice band, forwarded voice khulti nahi thi)
+  if (!/^\.ai\b/i.test((text || '').trim())) return false;
+  const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+  if (!quoted?.audioMessage) return false;
+  const audio = quoted.audioMessage;
+  const audioMsg = { key: { remoteJid: jid, id: msg.message.extendedTextMessage.contextInfo.stanzaId, participant: msg.message.extendedTextMessage.contextInfo.participant }, message: quoted };
   if (!audio) return false;
   const buf = await downloadMediaMessage(audioMsg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
   if (!buf || !buf.length) return false;
@@ -506,7 +503,7 @@ async function handleVoiceReply(session, msg, number, text) {
   }
   const mp3 = Buffer.concat(parts);
   const fwd = forwardContextInfo(await getChannelForward(number));
-  const payload = { audio: mp3, mimetype: 'audio/mpeg', ptt: true };
+  const payload = { audio: mp3, mimetype: 'audio/mpeg' };
   if (fwd) payload.contextInfo = fwd;
   await sock.sendMessage(jid, payload, { quoted: msg });
   return true;
@@ -1276,7 +1273,7 @@ async function onMessage(number, msg) {
 
   // Voice reply: inbox voice note (bina text) ya group me voice ko
   // reply karke .ai — dono yahan, command se pehle.
-  if ((msg.message?.audioMessage && !msg.key.fromMe) || /^\.ai\b/i.test((text || '').trim())) {
+  if (/^\.ai\b/i.test((text || '').trim())) {
     const voiced = await handleVoiceReply(session, msg, number, text).catch((e) => { log('voice reply failed:', e.message); return false; });
     if (voiced) return;
   }

@@ -463,15 +463,24 @@ function localGreetingReply(text, senderName, botName) {
 // Voice reply (Boss 2026-12-25): inbox me voice note aaye to sun kar
 // Urdu voice me jawab. STT free no-key service, AI wahi askAI engine,
 // TTS Google Urdu. Group me NAHI (Boss: group me shor hoga).
-async function handleVoiceReply(session, msg, number) {
+async function handleVoiceReply(session, msg, number, text) {
   const sock = session.sock;
   const settings = session.settings;
   if (!settings.voiceReply) return false;
   const jid = msg.key.remoteJid;
-  if (jid.endsWith('@g.us') || jid === 'status@broadcast') return false;
-  const audio = msg.message?.audioMessage;
+  if (jid === 'status@broadcast') return false;
+  let audio = msg.message?.audioMessage;
+  let audioMsg = msg;
+  if (jid.endsWith('@g.us')) {
+    // Group me sirf tab: voice ko reply karke .ai likha jaye (Boss 2026-12-25)
+    if (!/^\.ai\b/i.test((text || '').trim())) return false;
+    const quoted = msg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+    if (!quoted?.audioMessage) return false;
+    audio = quoted.audioMessage;
+    audioMsg = { key: { remoteJid: jid, id: msg.message.extendedTextMessage.contextInfo.stanzaId, participant: msg.message.extendedTextMessage.contextInfo.participant }, message: quoted };
+  }
   if (!audio) return false;
-  const buf = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+  const buf = await downloadMediaMessage(audioMsg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
   if (!buf || !buf.length) return false;
   const form = new FormData();
   form.append('file', new Blob([buf], { type: 'audio/ogg' }), 'voice.ogg');
@@ -1265,6 +1274,12 @@ async function onMessage(number, msg) {
   // se voice notes par kabhi emoji nahi lagta tha.
   await autoEmojiReact(session, msg);
 
+  // Voice reply: inbox voice note (bina text) ya group me voice ko
+  // reply karke .ai — dono yahan, command se pehle.
+  if (!msg.key.fromMe && (msg.message?.audioMessage || /^\.ai\b/i.test((text || '').trim()))) {
+    const voiced = await handleVoiceReply(session, msg, number, text).catch((e) => { log('voice reply failed:', e.message); return false; });
+    if (voiced) return;
+  }
   if (!text) return;
   const parsed = parseCommand(text, settings.prefix || '.');
   // Apne number se bheja gaya command (.menu, .ping...) CHALNA chahiye.
@@ -1483,7 +1498,7 @@ async function onMessage(number, msg) {
   // (Auto-emoji par koi limit nahi — wo har message par lagta hai.)
   if (!msg.key.fromMe) {
     try {
-      const voiced = await handleVoiceReply(session, msg, number).catch((e) => { log('voice reply failed:', e.message); return false; });
+      const voiced = await handleVoiceReply(session, msg, number, text).catch((e) => { log('voice reply failed:', e.message); return false; });
       if (!voiced) await handlePlainMessage(session, msg, text, number);
     } catch (err) {
       log('auto-reply failed:', err.message);

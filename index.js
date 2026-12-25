@@ -994,7 +994,9 @@ async function startSocket(number) {
     if (action === 'add' && !session.settings.groupWelcome) return;
     if (action === 'remove' && !session.settings.groupGoodbye) return;
     try {
-      const names = participants.map((p) => '@' + p.split('@')[0]).join(', ');
+      // Baileys 7: participants kabhi object {id, phoneNumber} aate hain
+      const pJids = participants.map((p) => (typeof p === 'string' ? p : (p.phoneNumber || p.id || ''))).filter(Boolean);
+      const names = pJids.map((p) => '@' + p.split('@')[0]).join(', ');
       let text = null;
       const botName = (session.settings.botName || '').trim() || 'NAWAB ZADA MD';
       if (action === 'add') {
@@ -1012,9 +1014,9 @@ async function startSocket(number) {
         // aaye to uski profile photo ke saath welcome card jaye.
         // Photo privacy par na mile to bot poster lag jaye.
         let img = null;
-        if (action === 'add' && participants.length === 1) {
+        if (action === 'add' && pJids.length === 1) {
           try {
-            const dpUrl = await sock.profilePictureUrl(participants[0], 'image');
+            const dpUrl = await sock.profilePictureUrl(pJids[0], 'image');
             if (dpUrl) img = { url: dpUrl };
           } catch { /* privacy */ }
           if (!img) {
@@ -1023,11 +1025,11 @@ async function startSocket(number) {
           }
         }
         if (img) {
-          const payload = { image: img, caption: text, mentions: participants };
+          const payload = { image: img, caption: text, mentions: pJids };
           if (fwdCtx) payload.contextInfo = fwdCtx;
           await sock.sendMessage(id, payload);
         } else {
-          const payload = { text, mentions: participants };
+          const payload = { text, mentions: pJids };
           if (fwdCtx) payload.contextInfo = fwdCtx;
           await sock.sendMessage(id, payload);
         }

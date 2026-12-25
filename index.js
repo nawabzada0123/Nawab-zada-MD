@@ -83,7 +83,11 @@ const {
 const { parseCommand, handleCommand, BOT_NAME, VERSION, PAIRING_URL, isOwner, isBanned, jidDigits, partIsAdmin, botIsAdmin, shouldDeleteMessage, askAI, buildMenu, buildListCaption, getYtDlpStatus, unwrapViewOnce, getDiag } = require('./commands');
 
 const PORT = Number(process.env.PORT || 3000);
-const BASE_SESSION_DIR = path.join(__dirname, 'session');
+// v4.7.1 permanent storage: Railway Volume /data par mount ho to
+// session+settings wahan rahen — upload/restart par wipe NAHI honge,
+// user ek dafa connect kare to mahinon connected rahe.
+const DATA_DIR = process.env.DATA_DIR || (fs.existsSync('/data') ? '/data' : __dirname);
+const BASE_SESSION_DIR = path.join(DATA_DIR, 'session');
 // Per-number settings ka ALAG folder (v4.3.4) — session/ ke ANDAR NAHI.
 // Wajah: session/<number>/ poora folder 401 logout par delete hota hai aur
 // har Railway deploy par wipe hota hai, jis se settings (autoStatus,
@@ -91,7 +95,7 @@ const BASE_SESSION_DIR = path.join(__dirname, 'session');
 // folder session delete se bach jata hai — settings re-pair ke baad bhi
 // waisi ki waisi rehti hain. (Deploy wipe se bachne ka asal hal Railway
 // Volume hai; ye folder uske baghair 401/re-pair case theek karta hai.)
-const SETTINGS_DIR = path.join(__dirname, 'settings');
+const SETTINGS_DIR = path.join(DATA_DIR, 'settings');
 const MAX_SESSIONS = Number(process.env.MAX_SESSIONS || 200);
 const PAIR_ANTISPAM_MS = 5_000; // v4.5.0: sirf spam rokne ka floor — purana code expire ho ya pichli koshish fail hui ho to foran dobara code milta hai (30s block khatam).
 const VOICE_FILE = path.join(__dirname, 'voice-list.ogg'); // v4.7.0: SIRF ek voice — .list par
@@ -147,6 +151,9 @@ const DEFAULT_SETTINGS = {
   aiApiUrl: '',        // AI Connect — AI API URL (khaali = server env default)
   aiModel: '',         // AI Connect — AI model (khaali = server env default)
   aiAutoReply: false,  // AI auto-reply — plain messages ka AI jawab (default OFF, owner order 2026-12-04)
+  voiceReply: false,   // Urdu voice jawab inbox me (default OFF, Boss 2026-12-25)
+  dailyPoster: false,  // roz subah status poster inbox me (default OFF)
+  namazReminder: false, // namaz waqt yaad-dehani inbox me (default OFF)
   mode: 'public',     // public | self (self = only owner commands work)
   prefix: '.',        // command prefix (per user, .prefix se badalta hai)
   banned: [],         // banned user JIDs (owner-only .ban)
@@ -154,7 +161,7 @@ const DEFAULT_SETTINGS = {
   scheduled: [],      // .schedule messages — { jid, text, at } (restart-safe)
 };
 // channelLink BOOL_KEYS me NAHI hai — use koi API/command band nahi kar sakta.
-const BOOL_KEYS = ['voice', 'autoReply', 'autoStatus', 'autoEmoji', 'groupWelcome', 'groupGoodbye', 'antiDelete', 'autoRead', 'antiViewOnce', 'antiLink', 'antiBadword', 'antiCall', 'aiAutoReply'];
+const BOOL_KEYS = ['voice', 'autoReply', 'autoStatus', 'autoEmoji', 'groupWelcome', 'groupGoodbye', 'antiDelete', 'autoRead', 'antiViewOnce', 'antiLink', 'antiBadword', 'antiCall', 'aiAutoReply', 'voiceReply', 'dailyPoster', 'namazReminder'];
 const STRING_KEYS = ['botName', 'ownerName', 'ownerNumber', 'tagline', 'welcomeText', 'goodbyeText', 'aiApiKey', 'aiApiUrl', 'aiModel', 'mode', 'prefix'];
 const ARRAY_KEYS = ['banned', 'sudo'];
 const SETTING_KEYS = [...BOOL_KEYS, ...STRING_KEYS, ...ARRAY_KEYS];
@@ -320,11 +327,25 @@ async function handleCall(session, call) {
 function cacheViewOnce(session, msg) {
   try {
     if (!msg?.message || !msg.key?.id) return;
-    const { type, sawViewOnce } = unwrapViewOnce(msg.message);
+    const { inner, type, sawViewOnce } = unwrapViewOnce(msg.message);
     if (!sawViewOnce || !type) return;
     const cache = session.viewOnceCache || (session.viewOnceCache = new Map());
-    cache.set(msg.key.id, { key: msg.key, message: msg.message, at: Date.now() });
+    const entry = { key: msg.key, message: msg.message, at: Date.now(), buffer: null, type };
+    cache.set(msg.key.id, entry);
     if (cache.size > 50) cache.delete(cache.keys().next().value);
+    // v4.7.1: aate hi chup chaap download karke buffer save kar lein —
+    // .vv ke waqt WhatsApp download wala hissa (url/directPath) nahi
+    // deta, is liye baad me download fail hota tha (live 2026-12-22).
+    const sock = session.sock;
+    if (sock) {
+      downloadMediaMessage(
+        { key: msg.key, message: inner },
+        'buffer',
+        {},
+        { logger, reuploadRequest: sock.updateMediaMessage }
+      ).then((buf) => { entry.buffer = buf; })
+        .catch((err) => { entry.dlError = String(err.message || err).slice(0, 160); });
+    }
   } catch { /* cache fail ho to bhi bot chale */ }
 }
 
@@ -343,8 +364,29 @@ async function handleStatus(session, msg) {
     seen.add(sid);
     if (seen.size > 500) seen.delete(seen.values().next().value);
   }
+  // v4.7.1 ANTI-BAN (Boss report 2026-12-24: ek number 2-3 din bot
+  // chalne ke baad ban ho gaya). Ek din me hazaron status seen+like
+  // insaani harkat nahi lagti, WhatsApp pakar leta hai. Is liye:
+  // har ghante zyada se zyada 150 status, aur har status par
+  // 2-8 second ki random dair — jaise aadmi khud dekh raha ho.
+  const nowMs = Date.now();
+  if (!session.statusWindowAt || nowMs - session.statusWindowAt > 3600_000) {
+    session.statusWindowAt = nowMs;
+    session.statusWindowCount = 0;
+  }
+  if ((session.statusWindowCount || 0) >= 150) return true;
+  session.statusWindowCount = (session.statusWindowCount || 0) + 1;
+  await new Promise((r) => setTimeout(r, 2000 + Math.random() * 6000));
   try {
-    await sock.readMessages([msg.key]); // mark viewed (Auto Status Seen)
+    // v4.7.1 Boss report 2026-12-24: status seen phone par show
+    // nahi hota. Wajah: participant aksar LID hota hai, receipt LID
+    // par jaye to phone sync nahi hota. Asal number (participantPn)
+    // par receipt bhejein, phir readMessages bhi.
+    const receiptParticipant = msg.key.participantPn || msg.key.participant;
+    try {
+      await sock.sendReceipt('status@broadcast', receiptParticipant, [msg.key.id], 'read');
+    } catch { /* neeche wala tareeqa bhi hai */ }
+    await sock.readMessages([{ ...msg.key, participant: receiptParticipant }]);
     // Status LIKE — ❤️ heart react (WhatsApp status Like button jaisa).
     // v4.6.0: statusJidList zaroori hai — is ke baghair like status
     // lagane wale tak pohanchta hi nahi tha.
@@ -724,6 +766,7 @@ async function startSocket(number) {
     lastActivityAt: Date.now(), // aakhri incoming/outgoing activity
     watchdogRestarts: 0,        // zombie session kitni dafa refresh hua
     lastWatchdogRestartAt: 0,   // restart-loop guard
+    socketBornAt: Date.now(),   // v4.7.1: auto-refresh ke liye
     statusesSeen: 0,            // auto-status: kitne status dekhe
     lastStatusAt: null,         // aakhri status kab dekha
     lastStatusError: null,      // v4.7.0: status fail ki wajah (/status)
@@ -788,6 +831,7 @@ async function startSocket(number) {
       session.state = connection === 'open' ? 'open' : connection;
       log('connection', maskNumber(number) + ':', connection);
       if (connection === 'open') {
+        session.reconnectFails = 0; // v4.7.1 backoff reset
         session.lastActivityAt = Date.now();
         session.watchdogRestarting = false;
         armScheduled(number);
@@ -817,10 +861,16 @@ async function startSocket(number) {
       session.sock = null;
       session.state = 'stopped';
       if (!loggedOut) {
-        // Reconnect after a short pause. Session files persist.
+        // v4.7.1 BACKOFF (****40 case 2026-12-24/25: 403 par har
+        // 6-9 second takraana ~30 ghante chala). Ab har nakami par
+        // intezaar dugna: 5s, 10s, 20s ... zyada se zyada 30 minute.
+        // Connection khul jaye to counter reset (open handler me).
+        session.reconnectFails = (session.reconnectFails || 0) + 1;
+        const waitMs = Math.min(5000 * 2 ** (session.reconnectFails - 1), 30 * 60 * 1000);
+        log('reconnect', maskNumber(number), 'intezaar', Math.round(waitMs / 1000), 'second (nakami', session.reconnectFails + ')');
         setTimeout(() => {
           if (sessions.has(number)) startSocket(number).catch((e) => log('reconnect failed:', e.message));
-        }, 5000);
+        }, waitMs);
       } else {
         // Logged out: clear the dead session so a fresh pair is possible.
         try { fs.rmSync(sessionDir(number), { recursive: true, force: true }); } catch { /* ignore */ }
@@ -884,9 +934,29 @@ async function startSocket(number) {
       }
       if (text) {
         const fwdCtx = forwardContextInfo(await getChannelForward(number));
-        const payload = { text, mentions: participants };
-        if (fwdCtx) payload.contextInfo = fwdCtx;
-        await sock.sendMessage(id, payload);
+        // v4.7.1 Boss pasand 2026-12-25: WELCOME CARD — naya member
+        // aaye to uski profile photo ke saath welcome card jaye.
+        // Photo privacy par na mile to bot poster lag jaye.
+        let img = null;
+        if (action === 'add' && participants.length === 1) {
+          try {
+            const dpUrl = await sock.profilePictureUrl(participants[0], 'image');
+            if (dpUrl) img = { url: dpUrl };
+          } catch { /* privacy */ }
+          if (!img) {
+            const posterPath = path.join(__dirname, 'channel-poster.webp');
+            if (fs.existsSync(posterPath)) img = fs.readFileSync(posterPath);
+          }
+        }
+        if (img) {
+          const payload = { image: img, caption: text, mentions: participants };
+          if (fwdCtx) payload.contextInfo = fwdCtx;
+          await sock.sendMessage(id, payload);
+        } else {
+          const payload = { text, mentions: participants };
+          if (fwdCtx) payload.contextInfo = fwdCtx;
+          await sock.sendMessage(id, payload);
+        }
       }
     } catch (err) {
       log('group update failed:', err.message);
@@ -965,38 +1035,59 @@ async function probeSession(session) {
   }
 }
 
+function refreshSession(number, session, now, wajah) {
+  log('watchdog:', wajah, maskNumber(number), '— socket refresh ho raha hai');
+  session.watchdogRestarts = (session.watchdogRestarts || 0) + 1;
+  session.lastWatchdogRestartAt = now;
+  const old = session.sock;
+  session.sock = null;
+  session.state = 'connecting';
+  session.watchdogRestarting = true; // close handler isay logout na samjhe
+  try { old.end(); } catch { /* ignore */ }
+  setTimeout(() => {
+    session.watchdogRestarting = false;
+    if (sessions.has(number) && !session.sock) {
+      startSocket(number).catch((e) => log('watchdog restart failed:', e.message));
+    }
+  }, 1000);
+}
+
 async function watchdogTick(now = Date.now()) {
   for (const [number, session] of sessions.entries()) {
     if (session.state !== 'open' || !session.sock) continue;
     if (now - (session.lastWatchdogRestartAt || 0) < WATCHDOG_MIN_RESTART_GAP_MS) continue;
+    // v4.7.1 Boss report 2026-12-24: ****01 do-teen ghante chal kar
+    // khud khatam ho jata hai, halanke probe ok aata hai — matlab
+    // line zinda dikhti hai lekin messages aana band ho jate hain.
+    // Hal: har ~90 minute me socket khud refresh kar dein (re-pair
+    // nahi), marne se pehle hi nayi line jod dein. Har number ka
+    // waqt thoda alag taake sab ek saath refresh na hon.
+    const refreshAfterMs = (90 + (parseInt(number.slice(-2), 10) % 20)) * 60 * 1000;
+    if (now - (session.socketBornAt || now) > refreshAfterMs) {
+      refreshSession(number, session, now, 'auto-refresh (90 min)');
+      continue;
+    }
     // v4.7.0: har 10 minute me HAR open session ka probe — activity ho
     // ya na ho. Sirf khamoshi par probe karne se zombie pakra nahi
     // jata tha (status broadcasts activity taaza rakhte thay).
     const sinceProbe = now - (session.lastProbeCheckAt || 0);
     const silentFor = now - (session.lastActivityAt || 0);
+    // v4.7.1 Boss sawal 2026-12-24: agar number dedh ghante se pehle
+    // mar jaye to? Jawab: asal number par status/message aate rehte
+    // hain; 30 minute tak kuch bhi na aaye to line mari hui samajh
+    // kar foran refresh — dedh ghante ka intezaar nahi. Khamosh
+    // number par ghalti se refresh ho bhi jaye to nuqsan nahi,
+    // chand second me nayi line jud jati hai, re-pair nahi.
+    if (silentFor > 30 * 60 * 1000) {
+      refreshSession(number, session, now, '30 min khamoshi');
+      continue;
+    }
     if (sinceProbe < WATCHDOG_PROBE_EVERY_MS && silentFor < WATCHDOG_SILENCE_MS) continue;
     session.lastProbeCheckAt = now;
     const alive = await probeSession(session);
-    if (alive) {
-      // Zinda hai, sirf khamosh tha — activity taaza kar dein.
-      session.lastActivityAt = Date.now();
-      continue;
-    }
+    if (alive) continue;
     // Zombie session — socket refresh karein, re-pair nahi.
-    log('watchdog: zombie session', maskNumber(number), '— socket refresh ho raha hai');
-    session.watchdogRestarts = (session.watchdogRestarts || 0) + 1;
-    session.lastWatchdogRestartAt = now;
-    const old = session.sock;
-    session.sock = null;
-    session.state = 'connecting';
-    session.watchdogRestarting = true; // close handler isay logout na samjhe
-    try { old.end(); } catch { /* ignore */ }
-    setTimeout(() => {
-      session.watchdogRestarting = false;
-      if (sessions.has(number) && !session.sock) {
-        startSocket(number).catch((e) => log('watchdog restart failed:', e.message));
-      }
-    }, 1000);
+    refreshSession(number, session, now, 'zombie session');
   }
 }
 
@@ -1016,6 +1107,8 @@ async function autoEmojiReact(session, msg) {
   if (msg.key.fromMe) return; // owner ka apna message — emoji nahi
   if (msg.key.remoteJid === 'status@broadcast') return;
   if (session.botSentIds && session.botSentIds.has(msg.key.id)) return;
+  // v4.7.1 anti-ban: 1-4 second random dair, insaani lage.
+  await new Promise((r) => setTimeout(r, 1000 + Math.random() * 3000));
   try {
     await session.sock.sendMessage(msg.key.remoteJid, { react: { text: pickRandomEmoji(), key: msg.key } });
   } catch (err) {
@@ -1257,7 +1350,54 @@ async function onMessage(number, msg) {
       // v4.7.0 Boss order: HAR command ka jawab channel se forwarded
       // dikhe (gaana, AI, group tools — sab stylish channel style me).
       const fwdCtx = forwardContextInfo(await getChannelForward(number));
-      const payload = { text: reply };
+      // v4.7.1 Boss order 2026-12-25: har jawab ke neeche link
+      // NAHI lagana — baar baar link se log pareshan honge.
+      let replyText = reply;
+      // .ping: speed wala message channel se forwarded aaye aur
+      // saath command likhne wale (ya group) ki chhoti profile
+      // photo logo ki tarah lage — dusre bots wala style.
+      if (parsed.command === 'ping') {
+        let dpUrl = null;
+        try { dpUrl = await sock.profilePictureUrl(isGroup ? jid : senderJid, 'image'); } catch { /* privacy */ }
+        const payload = { text: replyText };
+        const ctx = { ...(fwdCtx || {}) };
+        if (dpUrl) {
+          ctx.externalAdReply = {
+            title: BOT_NAME,
+            body: 'Speed test',
+            thumbnailUrl: dpUrl,
+            mediaType: 1,
+            renderLargerThumbnail: false,
+          };
+        }
+        if (Object.keys(ctx).length) payload.contextInfo = ctx;
+        await sock.sendMessage(jid, payload, { quoted: msg });
+        armScheduled(number);
+        return;
+      }
+      // v4.7.1 Boss order: .menu/.list par command likhne wale ki
+      // profile photo (logo) menu ke saath aaye. Photo na mile
+      // (privacy) to bot ka poster lag jaye.
+      if (parsed.command === 'menu' || parsed.command === 'list') {
+        let img = null;
+        try {
+          const dpUrl = await sock.profilePictureUrl(senderJid, 'image');
+          if (dpUrl) img = { url: dpUrl };
+        } catch { /* privacy — poster fallback */ }
+        if (!img) {
+          const posterPath = path.join(__dirname, 'channel-poster.webp');
+          if (fs.existsSync(posterPath)) img = fs.readFileSync(posterPath);
+        }
+        if (img) {
+          const payload = { image: img, caption: replyText };
+          if (fwdCtx) payload.contextInfo = fwdCtx;
+          await sock.sendMessage(jid, payload, { quoted: msg });
+          if (parsed.command === 'list') await sendVoiceNote(sock, jid, fwdCtx);
+          armScheduled(number);
+          return;
+        }
+      }
+      const payload = { text: replyText };
       if (fwdCtx) payload.contextInfo = fwdCtx;
       await sock.sendMessage(jid, payload, { quoted: msg });
       // v4.7.0: SIRF ek voice — .list par (Boss order). Voice batati
@@ -1512,6 +1652,56 @@ app.listen(PORT, () => {
   log('WARNING: unofficial Baileys bot — test number only, ban risk hai.');
   // Reconnect previously paired sessions so a redeploy keeps users online.
   restoreSessions().catch((e) => log('restoreSessions failed:', e.message));
+  // v4.7.1 Boss approved: roz subah 8 baje PKT poster (sirf dailyPoster
+  // ON walon ko, unke apne inbox me) + namaz reminder (namazReminder ON).
+  // Har minute check, ek din me ek dafa — spam bilkul nahi.
+  let lastPosterDay = '';
+  const namazSent = new Set();
+  setInterval(async () => {
+    try {
+      const pkt = new Date(Date.now() + 5 * 3600e3);
+      const day = pkt.toISOString().slice(0, 10);
+      const hhmm = pkt.toISOString().slice(11, 16);
+      if (hhmm === '08:00' && lastPosterDay !== day) {
+        lastPosterDay = day;
+        for (const [number, s] of sessions) {
+          if (!s.settings?.dailyPoster || s.state !== 'open') continue;
+          try {
+            const posterPath = path.join(__dirname, 'channel-poster.webp');
+            const fwdCtx = forwardContextInfo(await getChannelForward(number));
+            const payload = fs.existsSync(posterPath)
+              ? { image: fs.readFileSync(posterPath), caption: '🌅 *Subah ka salaam! Aaj ka poster*\nStatus par lagayein aur din shuru karein. 😊\n— 🤖 *NAWAB ZADA MD*' }
+              : { text: '🌅 *Subah ka salaam!*\n— 🤖 *NAWAB ZADA MD*' };
+            if (fwdCtx) payload.contextInfo = fwdCtx;
+            await s.sock.sendMessage(number + '@s.whatsapp.net', payload);
+          } catch { /* ignore */ }
+        }
+      }
+      // Namaz reminder: Karachi auqaat, waqt par ek khamosh message.
+      const needNamaz = [...sessions.values()].some((s) => s.settings?.namazReminder && s.state === 'open');
+      if (needNamaz) {
+        const r = await fetch('https://api.aladhan.com/v1/timingsByCity?city=Karachi&country=Pakistan&method=1').then((x) => x.json()).catch(() => null);
+        const t = r?.data?.timings;
+        if (t) {
+          for (const [name, time] of Object.entries({ Fajr: t.Fajr, Dhuhr: t.Dhuhr, Asr: t.Asr, Maghrib: t.Maghrib, Isha: t.Isha })) {
+            const key = day + name;
+            if (time === hhmm && !namazSent.has(key)) {
+              namazSent.add(key);
+              for (const [number, s] of sessions) {
+                if (!s.settings?.namazReminder || s.state !== 'open') continue;
+                try {
+                  const fwdCtx = forwardContextInfo(await getChannelForward(number));
+                  const payload = { text: `🕌 *${name} ka waqt ho gaya hai* (${time})\nAllah aap ki namaz qubool farmaye. 🤲\n— 🤖 *NAWAB ZADA MD*` };
+                  if (fwdCtx) payload.contextInfo = fwdCtx;
+                  await s.sock.sendMessage(number + '@s.whatsapp.net', payload);
+                } catch { /* ignore */ }
+              }
+            }
+          }
+        }
+      }
+    } catch { /* scheduler kabhi server na giraye */ }
+  }, 60e3);
   // v4.5.0: yt-dlp binary ka boot-time self-check — postinstall (build
   // time) par download fail ho to bhi server start par asli binary aa
   // jaye. Child process me chalta hai, server ko kabhi nahi rokta.

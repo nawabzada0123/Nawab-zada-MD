@@ -25,7 +25,7 @@ const { spawn } = require('child_process');
 
 const PREFIX = '.';
 const BOT_NAME = 'NAWAB ZADA MD';
-const VERSION = '4.7.0';
+const VERSION = '4.7.1';
 
 // WhatsApp channel — har bot reply ke neeche ye link lagti hai (index.js
 // har reply ke saath CHANNEL_FOOTER jodta hai; channel link LOCKED hai —
@@ -91,6 +91,8 @@ const COMMANDS = [
   { cmd: 'guess', cat: 'GAME', desc: '1-100 number guess karein' },
   { cmd: 'hangman', cat: 'GAME', desc: 'lafz guess karein (6 galtiyan)' },
   { cmd: 'math', cat: 'GAME', desc: '5 sawal — hisaab quiz' },
+  { cmd: 'truth', cat: 'GAME', desc: 'truth sawal — group game' },
+  { cmd: 'dare', cat: 'GAME', desc: 'dare challenge — group game' },
   // GROUP
   { cmd: 'kick', cat: 'GROUP', desc: 'member nikaalein (admin)' },
   { cmd: 'promote', cat: 'GROUP', desc: 'admin banayein (admin)' },
@@ -138,6 +140,9 @@ const COMMANDS = [
   { cmd: 'hadith', cat: 'DAILY', desc: 'random sahih hadith (source ke saath)' },
   { cmd: 'translate', cat: 'DAILY', desc: '<lang> <text> — tarjuma (ur/en/ar/hi)' },
   { cmd: 'news', cat: 'DAILY', desc: 'top 5 khabrein (BBC)' },
+  { cmd: 'namaz', cat: 'DAILY', desc: '<city> — namaz ke auqaat' },
+  { cmd: 'poster', cat: 'DAILY', desc: 'roz ka status poster' },
+  { cmd: 'dp', cat: 'UTILITY', desc: 'profile photo bari dekhein (reply/mention)' },
   // SETTINGS (owner only)
   { cmd: 'welcome', cat: 'SETTINGS', desc: 'welcome on/off (owner)' },
   { cmd: 'goodbye', cat: 'SETTINGS', desc: 'goodbye on/off (owner)' },
@@ -1729,7 +1734,12 @@ async function playMedia(ctx, wantVideo) {
   }
 
   // 2) Built-in YouTube downloader — koi API nahi chahiye.
-  const media = await downloadYouTube(found.url, wantVideo);
+  // v4.7.1: ek dafa fail ho to khud dusri dafa try — user ko
+  // error kam dikhe (2026-12-25 subah ek download fail hua tha).
+  let media = await downloadYouTube(found.url, wantVideo);
+  if (!media && lastDownloadDiag?.stage !== 'duration-guard') {
+    media = await downloadYouTube(found.url, wantVideo);
+  }
   if (!media) {
     diag.lastPlayAttempt = {
       at: new Date().toISOString(), query: rawArgs.slice(0, 80), title: found.title.slice(0, 80),
@@ -2372,6 +2382,91 @@ async function handleCommand(ctx) {
       const pct = 70 + Math.floor(Math.random() * 31);
       const hearts = '❤️'.repeat(Math.max(1, Math.round(pct / 20)));
       return `╭━━━〔 💘 *LOVE CHECK* 〕━━━╮\n${target} ke saath mohabbat: *${pct}%* ${hearts}\n${pct >= 90 ? 'Wah! Ye to sachi mohabbat hai! 🔥' : pct >= 80 ? 'Bohat khoobsurat jodi hai! 😍' : 'Mohabbat barh rahi hai, koshish jaari rakhein! 💪'}\n— 🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+    }
+
+
+    case 'truth': {
+      const pool = [
+        'Aap ki zindagi ka sab se sharminda lamha kaun sa tha? 😳',
+        'Kabhi kisi dost se jhoot bola hai? Kya tha woh jhoot? 🤥',
+        'Aap ka pehla crush kaun tha? Naam batayein! 💘',
+        'Phone mein sab se zyada kis ki chat kholte hain? 📱',
+        'Kabhi bina wajah school/kaam se chhutti ki hai? 🏃',
+        'Aap ki sab se buri aadat kya hai? 🙈',
+        'Aakhri dafa kab roye thay aur kyun? 😢',
+        'Agar ek din ke liye ameer ho jayein to pehle kya karenge? 💰',
+        'Kis dost ko sab se zyada miss karte hain? 🥺',
+        'Apni sab se bari galti batayein jo aaj bhi yaad hai. 😬',
+        'Kabhi kisi ka message parh kar jawab nahi diya? Kis ka? 👀',
+        'Aap ko sab se zyada gussa kab aata hai? 😡',
+      ];
+      const q = pool[Math.floor(Math.random() * pool.length)];
+      return `╭━━━〔 🤔 *TRUTH* 〕━━━╮\n${q}\nSach sach jawab dein! 😄\n— 🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+    }
+
+    case 'dare': {
+      const pool = [
+        'Group mein apni sab se funny selfie bhejein! 📸',
+        'Agla message ulta likh kar bhejein (har lafz ulta). 🔄',
+        'Voice note mein ek gaana gaa kar bhejein, 10 second! 🎤',
+        'Kisi ek dost ko tag karke uski tareef karein. 🌹',
+        'Apna status ek ghante ke liye "Main haar gaya" laga dein. 😂',
+        'Bina emoji ke 5 message bhejein, sirf text. 🚫',
+        'Group ke kisi member ki nakal voice note mein karein. 🎭',
+        'Apni gallery ki sab se purani photo bhejein. 🖼️',
+        'Ek shayari khud bana kar bhejein, chahe tooti phooti ho. 🌹',
+        'Agli 3 baaton mein har jumle ke aakhir mein "meow" likhein. 🐱',
+        'Kisi dost ko call karke sirf "Assalam-o-Alaikum" keh kar kaat dein. 📞',
+        'Apna naam group mein 10 minute ke liye badal dein. ✏️',
+      ];
+      const d = pool[Math.floor(Math.random() * pool.length)];
+      return `╭━━━〔 🔥 *DARE* 〕━━━╮\n${d}\nHimmat hai to kar ke dikhayein! 💪\n— 🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+    }
+
+    case 'dp': {
+      const target = resolveTarget(ctx) || sender;
+      try {
+        const url = await sock.profilePictureUrl(target, 'image');
+        if (!url) throw new Error('no dp');
+        await sock.sendMessage(replyJid, withFwd({ image: { url }, caption: '🖼️ Profile photo — 🤖 *NAWAB ZADA MD*' }, fwd), { quoted: msg });
+        return null;
+      } catch {
+        return 'Is number ki profile photo nahi mil saki — privacy lagi hui hai ya photo hai hi nahi. 🙈';
+      }
+    }
+
+    case 'namaz': {
+      const city = (rawArgs || '').trim() || 'Karachi';
+      try {
+        const r = await fetch(`https://api.aladhan.com/v1/timingsByCity?city=${encodeURIComponent(city)}&country=Pakistan&method=1`);
+        const j = await r.json();
+        const t = j?.data?.timings;
+        if (!t) throw new Error('no timings');
+        return `╭━━━〔 🕌 *NAMAZ AUQAAT* 〕━━━╮\n📍 ${city}\n🌅 Fajr: ${t.Fajr}\n☀️ Dhuhr: ${t.Dhuhr}\n🌤️ Asr: ${t.Asr}\n🌇 Maghrib: ${t.Maghrib}\n🌙 Isha: ${t.Isha}\n— 🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+      } catch {
+        return 'Namaz ke auqaat abhi nahi mil sake — thodi der baad dobara try karein. 🕌';
+      }
+    }
+
+    case 'poster': {
+      const pool = [
+        'Subah ka salaam, dil ka chain mile,\nHar qadam par aap ko kamyabi mile. 🌅',
+        'Mehnat karne walon ki kabhi haar nahi hoti,\nKoshish karne walon ki kabhi haar nahi hoti. 💪',
+        'Waqt ki qadar karo, waqt tumhari qadar karega. ⏰',
+        'Muskurahat sab se sasti dawa hai,\nRoz baanto, roz barhegi. 😊',
+        'Sabr ka phal meetha hota hai,\nAllah sabr karne walon ke saath hai. 🤲',
+        'Aaj ka din ek naya mauqa hai,\nKal ki fikar chhoro, aaj jee lo. 🌟',
+      ];
+      const s = pool[new Date().getDate() % pool.length];
+      try {
+        const fs2 = require('fs'); const path2 = require('path');
+        const posterPath = path2.join(__dirname, 'channel-poster.webp');
+        if (fs2.existsSync(posterPath)) {
+          await sock.sendMessage(replyJid, withFwd({ image: fs2.readFileSync(posterPath), caption: `🌅 *Aaj ka poster*\n${s}\n— 🤖 *NAWAB ZADA MD*` }, fwd), { quoted: msg });
+          return null;
+        }
+      } catch { /* text fallback */ }
+      return `╭━━━〔 🌅 *AAJ KA POSTER* 〕━━━╮\n${s}\n— 🤖 *NAWAB ZADA MD*\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
     }
 
     case 'bot': {
@@ -3128,13 +3223,17 @@ async function handleCommand(ctx) {
           : 'View-once photo/video/voice par reply karke .vv likhein.';
       }
       try {
-        const wrapper = cached
-          ? { key: cached.key, message: inner }
-          : {
-              key: { remoteJid: replyJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
-              message: inner,
-            };
-        const buf = await ctx.downloadMedia(wrapper);
+        // v4.7.1: pehle cached buffer (aate hi download hua tha)
+        let buf = cached?.buffer || null;
+        if (!buf) {
+          const wrapper = cached
+            ? { key: cached.key, message: inner }
+            : {
+                key: { remoteJid: replyJid, id: ci.stanzaId || '', fromMe: false, participant: ci.participant },
+                message: inner,
+              };
+          buf = await ctx.downloadMedia(wrapper);
+        }
         if (!buf || !buf.length) {
           diag.lastVvAttempt = { at: new Date().toISOString(), result: 'download-fail', type, sawViewOnce };
           return 'View-once media download nahi ho saka — agar photo pehle khul chuki ho to dobara nahi khulti. Agli dafa .vv kholne se PEHLE use karein, ya .antiviewonce on kar lein.';
@@ -3148,7 +3247,7 @@ async function handleCommand(ctx) {
         return '👁️ View-once media — khol diya!';
       } catch (err) {
         console.error('[vv] failed:', err.message);
-        diag.lastVvAttempt = { at: new Date().toISOString(), result: 'error', type, sawViewOnce, error: String(err.message || err).slice(0, 200) };
+        diag.lastVvAttempt = { at: new Date().toISOString(), result: 'error', type, sawViewOnce, cached: Boolean(cached), dlError: cached?.dlError || null, error: String(err.message || err).slice(0, 200) };
         return 'View-once media kholte waqt error aaya — agar photo pehle khul chuki ho to dobara nahi khulti. Agli dafa .vv kholne se PEHLE use karein, ya .antiviewonce on kar lein.';
       }
     }

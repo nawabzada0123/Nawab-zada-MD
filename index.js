@@ -849,10 +849,7 @@ async function startSocket(number) {
     version,
     auth: state,
     logger,
-    // .vv fix (Boss 2026-12-26, Baileys #2930): pairing web identity
-    // se, registered hone ke baad Android identity — WhatsApp
-    // view-once sirf Android companion ko deta hai.
-    browser: state.creds.registered ? Browsers.android('13') : Browsers.windows('Chrome'),
+    browser: Browsers.windows('Chrome'),
     printQRInTerminal: false, // pairing-code only, no QR
     syncFullHistory: false,
     // NOTE 2026-12-25: history-sync/init-queries band karne se status

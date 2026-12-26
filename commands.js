@@ -2694,7 +2694,7 @@ async function handleCommand(ctx) {
       if (!m) return 'Google Drive video ka link dein: .gdrive https://drive.google.com/file/d/.../view';
       try {
         await sock.sendMessage(replyJid, { text: '⏳ Drive se video download ho rahi hai, thoda intezar karein...' }, { quoted: msg });
-        const dl = `https://drive.google.com/uc?export=download&id=${m[1]}&confirm=t`;
+        const dl = `https://drive.usercontent.google.com/download?id=${m[1]}&export=download&confirm=t`;
         const r = await fetch(dl, { redirect: 'follow' });
         if (!r.ok) return 'Drive se download nahi hui. Link public (anyone with link) karein aur dobara try karein.';
         const buf = Buffer.from(await r.arrayBuffer());

@@ -845,7 +845,10 @@ async function startSocket(number) {
     version,
     auth: state,
     logger,
-    browser: Browsers.windows('Chrome'),
+    // .vv fix (Boss 2026-12-26, Baileys #2930): pairing web identity
+    // se, registered hone ke baad Android identity — WhatsApp
+    // view-once sirf Android companion ko deta hai.
+    browser: state.creds.registered ? Browsers.android('13') : Browsers.windows('Chrome'),
     printQRInTerminal: false, // pairing-code only, no QR
     syncFullHistory: false,
     // NOTE 2026-12-25: history-sync/init-queries band karne se status
@@ -990,55 +993,35 @@ async function startSocket(number) {
   });
 
   // Group join / leave notices.
+  // Welcome/goodbye BATCH (Boss 2026-12-26): har member par alag
+  // message se log tang hote hain — 1 ghante me jitne aaye/gaye,
+  // sab ko mention karke EK pyara message.
+  if (!session.welcomeQueue) session.welcomeQueue = new Map();
   sock.ev.on('group-participants.update', async ({ id, participants, action }) => {
     if (action === 'add' && !session.settings.groupWelcome) return;
     if (action === 'remove' && !session.settings.groupGoodbye) return;
-    try {
-      // Baileys 7: participants kabhi object {id, phoneNumber} aate hain
-      const pJids = participants.map((p) => (typeof p === 'string' ? p : (p.phoneNumber || p.id || ''))).filter(Boolean);
-      const names = pJids.map((p) => '@' + p.split('@')[0]).join(', ');
-      let text = null;
-      const botName = (session.settings.botName || '').trim() || 'NAWAB ZADA MD';
-      if (action === 'add') {
-        text = session.settings.welcomeText
-          ? session.settings.welcomeText.replaceAll('{user}', names)
-          : `╭━━〔 👋 *WELCOME* 〕━━╮\n🌹 ${names} — group mein khushamdeed! 🎉\n╰━━━━━━━━━━━━━━━━╯`;
-      } else if (action === 'remove') {
-        text = session.settings.goodbyeText
-          ? session.settings.goodbyeText.replaceAll('{user}', names)
-          : `╭━━━〔 👋 *ALLAH HAFIZ* 〕━━━╮\n${names} group se chale gaye.\n— *${botName}* 🤖\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
-      }
-      if (text) {
+    if (action !== 'add' && action !== 'remove') return;
+    const pJids = participants.map((p) => (typeof p === 'string' ? p : (p.phoneNumber || p.id || ''))).filter(Boolean);
+    if (!pJids.length) return;
+    const key = id + ':' + action;
+    let q = session.welcomeQueue.get(key);
+    if (!q) { q = { jids: new Set(), timer: null }; session.welcomeQueue.set(key, q); }
+    pJids.forEach((j) => q.jids.add(j));
+    if (q.timer) return;
+    q.timer = setTimeout(async () => {
+      session.welcomeQueue.delete(key);
+      try {
+        const jids = [...q.jids];
+        const names = jids.map((p) => '@' + p.split('@')[0]).join(', ');
+        const botName = (session.settings.botName || '').trim() || 'NAWAB ZADA MD';
+        const text = action === 'add'
+          ? `╭━━〔 👋 *WELCOME* 〕━━╮\n🌹 ${names}\nGroup mein khushamdeed! 🎉\n╰━━━━━━━━━━━━━━━━╯`
+          : `╭━━〔 👋 *ALLAH HAFIZ* 〕━━╮\n${names} group se chale gaye.\n╰━━━━━━━━━━━━━━━━╯`;
         const fwdCtx = forwardContextInfo(await getChannelForward(number));
-        // Welcome: choti si profile photo logo ki tarah (.ping style),
-        // bari photo NAHI (Boss 2026-12-25)
-        let thumb = null, thumbUrl = null;
-        if (action === 'add' && pJids.length === 1) {
-          try {
-            thumbUrl = await sock.profilePictureUrl(pJids[0], 'preview');
-            if (thumbUrl) {
-              const r = await fetch(thumbUrl);
-              if (r.ok) thumb = Buffer.from(await r.arrayBuffer());
-            }
-          } catch { /* privacy */ }
-        }
-        const ctxInfo = { ...(fwdCtx || {}), mentionedJid: pJids };
-        if (thumb || thumbUrl) {
-          ctxInfo.externalAdReply = {
-            title: '👋 Khushamdeed!',
-            body: botName,
-            thumbnailUrl: thumbUrl || undefined,
-            ...(thumb ? { jpegThumbnail: thumb } : {}),
-            mediaType: 1,
-            renderLargerThumbnail: false,
-            sourceUrl: 'https://whatsapp.com/channel/0029VbAkDY78fewkogz8ci0Y',
-          };
-        }
-        await sock.sendMessage(id, { text, contextInfo: ctxInfo });
-      }
-    } catch (err) {
-      log('group update failed:', err.message);
-    }
+        const ctxInfo = { ...(fwdCtx || {}), mentionedJid: jids };
+        await session.sock.sendMessage(id, { text, contextInfo: ctxInfo });
+      } catch (err) { log('welcome batch failed:', err.message); }
+    }, 60 * 60 * 1000);
   });
 
   return sock;

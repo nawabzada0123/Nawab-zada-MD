@@ -56,6 +56,7 @@ const COMMANDS = [
   { cmd: 'flux', cat: 'AI', desc: '<prompt> — AI tasveer banayein (free)' },
   // DOWNLOAD
   { cmd: 'play', cat: 'DOWNLOAD', desc: '<naam> — gaana/audio' },
+  { cmd: 'gdrive', cat: 'DOWNLOAD', desc: '<drive link> — Drive video full HD download' },
   { cmd: 'playv', cat: 'DOWNLOAD', desc: '<naam> — video' },
   { cmd: 'video', cat: 'DOWNLOAD', desc: '<naam> — video' },
   { cmd: 'song', cat: 'DOWNLOAD', desc: '<naam> — gaana/audio' },
@@ -2684,6 +2685,36 @@ async function handleCommand(ctx) {
     case 'playv':
     case 'video':
       return playMedia(ctx, true);
+
+    case 'gdrive': {
+      // Boss 2026-12-26: .gdrive <link> — Drive video full quality
+      // download karke document ki tarah bhejta hai (bari file chalti hai)
+      const link = (rawArgs || '').trim();
+      const m = link.match(/\/file\/d\/([\w-]+)/) || link.match(/[?&]id=([\w-]+)/);
+      if (!m) return 'Google Drive video ka link dein: .gdrive https://drive.google.com/file/d/.../view';
+      try {
+        await sock.sendMessage(replyJid, { text: '⏳ Drive se video download ho rahi hai, thoda intezar karein...' }, { quoted: msg });
+        const dl = `https://drive.google.com/uc?export=download&id=${m[1]}&confirm=t`;
+        const r = await fetch(dl, { redirect: 'follow' });
+        if (!r.ok) return 'Drive se download nahi hui. Link public (anyone with link) karein aur dobara try karein.';
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length < 10000 || buf.slice(0, 15).toString().includes('<!DOCTYPE')) {
+          return 'Drive se video nahi mili. Link ko public (anyone with the link) karke dobara try karein.';
+        }
+        const cd = r.headers.get('content-disposition') || '';
+        const nameM = cd.match(/filename="?([^";]+)"?/);
+        const fileName = nameM ? decodeURIComponent(nameM[1]) : 'video.mp4';
+        const fwdCtx = await channelForwardCtx(ctx);
+        await sock.sendMessage(replyJid, withFwd({
+          document: buf, mimetype: 'video/mp4', fileName,
+          caption: `🎬 ${fileName} (${(buf.length/1048576).toFixed(1)} MB)`,
+        }, fwdCtx), { quoted: msg });
+        return null;
+      } catch (err) {
+        console.error('[gdrive]', err.message);
+        return 'Drive download mein masla aaya. Dobara try karein.';
+      }
+    }
 
     case 'tiktok':
       return downloadByLink(ctx, args[0], 'tiktok');

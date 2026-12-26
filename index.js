@@ -661,6 +661,7 @@ async function getChannelForward(number) {
   const session = sessions.get(number);
   const sock = session && session.sock;
   if (!sock || typeof sock.newsletterMetadata !== 'function') return null;
+  for (let attempt = 0; attempt < 3; attempt++) {
   try {
     const meta = await sock.newsletterMetadata('invite', CHANNEL_INVITE_CODE);
     const jid = meta && meta.id;
@@ -673,8 +674,11 @@ async function getChannelForward(number) {
     return info;
   } catch (err) {
     log('channel JID resolve failed:', err.message);
-    return null;
+    if (attempt === 2) return null;
+    await new Promise((r) => setTimeout(r, 2000));
   }
+  }
+  return null;
 }
 // Baileys contextInfo shape jo WhatsApp ko "channel se forwarded" dikhata hai.
 function forwardContextInfo(f) {

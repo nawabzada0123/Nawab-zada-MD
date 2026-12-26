@@ -1021,7 +1021,7 @@ async function startSocket(number) {
         const ctxInfo = { ...(fwdCtx || {}), mentionedJid: jids };
         await session.sock.sendMessage(id, { text, contextInfo: ctxInfo });
       } catch (err) { log('welcome batch failed:', err.message); }
-    }, 60 * 60 * 1000);
+    }, (action === 'add' ? 2 : 3) * 60 * 60 * 1000);
   });
 
   return sock;

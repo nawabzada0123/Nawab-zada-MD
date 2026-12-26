@@ -1002,7 +1002,7 @@ async function startSocket(number) {
       if (action === 'add') {
         text = session.settings.welcomeText
           ? session.settings.welcomeText.replaceAll('{user}', names)
-          : `╭━━━〔 👋 *KHUSHAMDEED* 〕━━━╮\n🌹 ${names} 🌹\nAap ko is group mein dil se khushamdeed! 🎉\nTamam members ki taraf se aap ka isteqbal hai — umeed hai aap ko yahan bohat acha lagega. 😊\nIs number par *${botName}* auto bot laga hai, .menu likhein sab commands milengi.\nApne number par bot lagana hai to .bot likhein 🤖\n╰━━━━━━━━━━━━━━━━━━━━━━╯`;
+          : `╭━━〔 👋 *WELCOME* 〕━━╮\n🌹 ${names} — group mein khushamdeed! 🎉\n╰━━━━━━━━━━━━━━━━╯`;
       } else if (action === 'remove') {
         text = session.settings.goodbyeText
           ? session.settings.goodbyeText.replaceAll('{user}', names)
